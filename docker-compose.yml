@@ -23,6 +23,42 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  ticketing-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: money
+      POSTGRES_PASSWORD: ${TICKETING_DB_PASSWORD:-local-ticketing-only}
+      POSTGRES_DB: main
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U money -d main"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - ticketing_data:/var/lib/postgresql/data
+      - ./migrations/db:/docker-entrypoint-initdb.d:ro
+    restart: unless-stopped
+
+  ticketing-main:
+    build: ./main
+    environment:
+      ADDR: ":8080"
+      DATABASE_URL: postgres://money:${TICKETING_DB_PASSWORD:-local-ticketing-only}@ticketing-db:5432/main?sslmode=disable
+      GATEWAY_URL: http://payment-mock:8000
+      PUBLIC_GATEWAY_URL: ${BASE_URL:-http://localhost:8000}
+      PUBLIC_APP_URL: ${APP_URL:-http://localhost:8080}
+      WEBHOOK_URL: http://ticketing-main:8080/webhook
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-local-demo-only-signature-secret-change-me}
+      DEMO_AUTH_ENABLED: ${DEMO_AUTH_ENABLED:-true}
+    ports:
+      - "8080:8080"
+    depends_on:
+      ticketing-db:
+        condition: service_healthy
+      payment-mock:
+        condition: service_started
+    restart: unless-stopped
+
   db:
     image: postgres:15-alpine
     environment:
@@ -39,6 +75,7 @@ services:
     restart: unless-stopped
 
   go-demo:
+    profiles: ["standalone-demo"]
     build: ./go-demo
     environment:
       ADDR: ":8080"
@@ -47,10 +84,11 @@ services:
       WEBHOOK_URL: http://go-demo:8080/webhook
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-local-demo-only-signature-secret-change-me}
     ports:
-      - "8080:8080"
+      - "8081:8080"
     depends_on:
       - payment-mock
     restart: unless-stopped
 
 volumes:
   payment_data:
+  ticketing_data:

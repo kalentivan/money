@@ -1,6 +1,6 @@
 package domainModel
 
-import "uuid"
+import "github.com/google/uuid"
 
 type UserID uuid.UUID
 

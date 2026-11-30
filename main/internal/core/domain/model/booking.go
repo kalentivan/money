@@ -2,8 +2,8 @@ package domainModel
 
 import (
 	"errors"
+	"github.com/google/uuid"
 	"time"
-	"uuid"
 )
 
 var (
