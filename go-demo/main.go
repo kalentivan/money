@@ -76,6 +76,8 @@ func (a *App) Routes() http.Handler {
   mux.HandleFunc("GET /demo/orders", a.demoOrders)
   
   mux.HandleFunc("POST /webhook", a.webhook)
+  mux.HandleFunc("GET /events", a.events)
+  mux.HandleFunc("POST /create", a.create)
   
   mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, map[string]string{"status":"ok"}) })
   return mux
@@ -229,7 +231,7 @@ func (a *App) demoLogin(w http.ResponseWriter,r *http.Request) {
   b:=make([]byte,32); if _,e:=rand.Read(b);e!=nil{http.Error(w,"session error",500);return}
   token:=hex.EncodeToString(b)
   a.demoMu.Lock(); if old,e:=r.Cookie("demo_session");e==nil{delete(a.sessions,old.Value)}; a.sessions[token]=id; a.demoMu.Unlock()
-  http.SetCookie(w,&http.Cookie{Name:"demo_session",Value:token,Path:"/",HttpOnly:true,SameSite:http.SameSiteStrictMode})
+  http.SetCookie(w,&http.Cookie{Name:"demo_session",Value:token,Path:"/",HttpOnly:true,Secure:r.TLS!=nil,SameSite:http.SameSiteStrictMode})
   http.Redirect(w,r,"/",303)
 }
 func (a *App) demoOrders(w http.ResponseWriter,r *http.Request) {
@@ -246,9 +248,10 @@ func (a *App) demoPay(w http.ResponseWriter,r *http.Request) {
   prices:=map[string]int64{"1001":1500,"1002":2500,"2001":900,"2002":3200}
   owners:=map[string]string{"1001":"alice","1002":"alice","2001":"bob","2002":"bob"}
   if owners[id]!=owner{http.Error(w,"order not found",404);return}
-  a.demoMu.Lock(); defer a.demoMu.Unlock()
-  if o:=a.orders[id];o!=nil{if o.Status=="paid"{http.Error(w,"already paid",409);return};http.Redirect(w,r,o.PageURL,303);return}
-  payload,_:=json.Marshal(map[string]any{"amount":prices[id],"reference":id,"webhookUrl":a.webhookURL,"redirectUrl":"http://localhost:8080/"})
+  a.demoMu.Lock()
+  if o:=a.orders[id];o!=nil{if o.Status=="paid"{a.demoMu.Unlock();http.Error(w,"already paid",409);return}; pageURL:=o.PageURL; a.demoMu.Unlock();http.Redirect(w,r,pageURL,303);return}
+  a.demoMu.Unlock()
+  payload,_:=json.Marshal(map[string]any{"amount":prices[id],"reference":id,"webhookUrl":a.webhookURL,"redirectUrl":a.publicGateway+"/"})
   req,e:=http.NewRequestWithContext(r.Context(),"POST",a.gateway+"/api/create-invoice",bytes.NewReader(payload));if e!=nil{http.Error(w,"gateway error",502);return}
   req.Header.Set("Content-Type","application/json")
   resp,e:=a.client.Do(req);if e!=nil{http.Error(w,"gateway unavailable",502);return};defer resp.Body.Close()
@@ -257,7 +260,14 @@ func (a *App) demoPay(w http.ResponseWriter,r *http.Request) {
   u,e:=url.Parse(result.PageURL);if e!=nil||!strings.HasPrefix(u.Path,"/checkout/"){http.Error(w,"invalid checkout",502);return}
   pid:=strings.TrimPrefix(u.Path,"/checkout/");if pid==""||strings.Contains(pid,"/"){http.Error(w,"invalid checkout",502);return}
   checkout:=a.publicGateway+u.EscapedPath()
-  a.orders[id]=&DemoOrder{ID:id,Owner:owner,Amount:prices[id],Status:"pending",PaymentID:pid,PageURL:checkout}
+  a.demoMu.Lock()
+  if existing:=a.orders[id];existing!=nil {
+    if existing.Status=="paid" {a.demoMu.Unlock();http.Error(w,"already paid",409);return}
+    checkout=existing.PageURL
+  } else {
+    a.orders[id]=&DemoOrder{ID:id,Owner:owner,Amount:prices[id],Status:"pending",PaymentID:pid,PageURL:checkout}
+  }
+  a.demoMu.Unlock()
   http.Redirect(w,r,checkout,303)
 }
 var shopPage=template.Must(template.New("shop").Parse(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Money / Shop</title><style>body{background:#101424;color:#eee;font:16px system-ui;max-width:850px;margin:40px auto;padding:16px}section{background:#1c2336;padding:24px;border-radius:12px;margin:16px 0}input,select,button{padding:12px;margin:8px;border-radius:7px;font:inherit}button{background:#a392ff;border:0;cursor:pointer}table{width:100%;text-align:left}td,th{padding:10px;border-bottom:1px solid #444}small{color:#b9bed1}</style><h1>Money / Кинотеатр</h1><section><h2>Выбрать клиента</h2><form action="/demo/login" method="post"><select name="client"><option value="alice">Алиса</option><option value="bob">Борис</option></select><button>Войти</button></form><small>Демонстрационное переключение личности, не настоящая авторизация.</small></section>{{if .}}<section><h2>Корзина билетов — {{.}}</h2><p>{{if eq . "alice"}}Бронирование 1001: Интерстеллар, 19:30, ряд 5, места 7–8 — 1500 ₽<br>Бронирование 1002: Дюна, 21:00, ряд 6, места 3–4 — 2500 ₽{{else}}Бронирование 2001: Интерстеллар, 19:30, ряд 4, место 1 — 900 ₽<br>Бронирование 2002: Дюна, 21:00, ряд 7, места 5–8 — 3200 ₽{{end}}</p><form action="/demo/pay" method="post"><input name="order" placeholder="Номер бронирования" required><button>Оплатить</button></form><small>Карта 4444 4444 4444 4444, OTP 1234. Сумма определяется сервером.</small></section><section><h2>Мои бронирования и билеты</h2><table><thead><tr><th>Заказ</th><th>Сумма, ₽</th><th>Статус</th><th>Payment ID</th></tr></thead><tbody id="rows"></tbody></table><p id="error"></p></section><script>async function refresh(){try{let r=await fetch('/demo/orders');if(!r.ok)throw Error('Ошибка '+r.status);let data=await r.json();let b=document.getElementById('rows');b.replaceChildren();for(let o of data){let tr=b.insertRow();for(let v of [o.id,o.amount,o.status==="paid"?"Оплачено — билеты подтверждены":"Ожидает оплаты",o.payment_id])tr.insertCell().textContent=v}document.getElementById('error').textContent=''}catch(e){document.getElementById('error').textContent=e.message}}refresh();setInterval(refresh,3000)</script>{{end}}</html>`))
