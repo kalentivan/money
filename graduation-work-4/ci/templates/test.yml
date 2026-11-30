@@ -1,0 +1,13 @@
+.test-job:
+  extends: .go-base
+  stage: test
+  variables:
+    CGO_ENABLED: "1"
+  script:
+    - go test -race -coverprofile coverage.out ./...
+    - go tool cover -func coverage.out
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - coverage.out
