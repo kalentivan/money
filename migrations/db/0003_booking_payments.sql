@@ -3,6 +3,11 @@
 ALTER TABLE event_seats
     ADD COLUMN reserved_order_id UUID REFERENCES orders(id);
 
+-- A booking can contain multiple INTEGER-priced seats; their sum is int64 in
+-- the domain and must not overflow the database order total.
+ALTER TABLE orders
+    ALTER COLUMN total TYPE BIGINT;
+
 CREATE INDEX event_seats_reserved_order_idx
     ON event_seats(reserved_order_id)
     WHERE reserved_order_id IS NOT NULL;
@@ -11,7 +16,7 @@ CREATE TABLE booking_payments (
     id UUID PRIMARY KEY,
     booking_id UUID NOT NULL REFERENCES orders(id),
     gateway_payment_id UUID UNIQUE,
-    amount INTEGER NOT NULL CHECK (amount > 0),
+    amount BIGINT NOT NULL CHECK (amount > 0),
     status TEXT NOT NULL CHECK (status IN (
         'creating', 'pending', 'paid', 'late_paid', 'failed'
     )),
