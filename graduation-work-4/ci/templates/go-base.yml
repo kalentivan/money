@@ -1,0 +1,16 @@
+.go-base:
+  image: golang:1.27.1
+  tags:
+    - docker
+  interruptible: true
+  variables:
+    GOTOOLCHAIN: local
+    GOCACHE: $CI_PROJECT_DIR/.cache/go-build
+    GOPATH: $CI_PROJECT_DIR/.cache/go
+    GOLANGCI_LINT_CACHE: $CI_PROJECT_DIR/.cache/golangci-lint
+  cache:
+    key: $CI_COMMIT_REF_SLUG
+    paths:
+      - .cache/go-build
+      - .cache/go/pkg/mod
+      - .cache/golangci-lint
