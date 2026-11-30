@@ -1,0 +1,30 @@
+name: Main backend CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "main/**"
+      - "migrations/db/**"
+      - ".github/workflows/main.yml"
+  pull_request:
+    paths:
+      - "main/**"
+      - "migrations/db/**"
+      - ".github/workflows/main.yml"
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: main
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: main/go.mod
+          cache-dependency-path: main/go.sum
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: go build ./...

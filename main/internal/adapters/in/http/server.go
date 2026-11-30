@@ -284,7 +284,7 @@ func (s *Server) listBookings(w http.ResponseWriter, r *http.Request) {
 
 func canonicalGatewayURL(rawURL, publicURL string) (string, error) {
 	u, err := url.Parse(rawURL)
-	if err != nil || u == nil || !strings.HasPrefix(u.Path, "/checkout/") {
+	if err != nil || u == nil || !strings.HasPrefix(u.Path, "/checkout/") || u.RawQuery != "" || u.Fragment != "" {
 		return "", errors.New("unexpected checkout URL")
 	}
 	path := strings.TrimPrefix(u.Path, "/checkout/")

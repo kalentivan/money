@@ -75,7 +75,7 @@ func (s *Server) createPayment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "booking is no longer payable")
 		return
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE booking_payments SET status = 'failed', updated_at = now() WHERE booking_id = $1 AND status = 'creating' AND created_at < now() - interval '2 minutes'`, bookingID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE booking_payments SET status = 'failed', updated_at = now() WHERE booking_id = $1 AND status = 'creating' AND created_at < now() - interval '16 minutes'`, bookingID); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not recover a previous payment attempt")
 		return
 	}
@@ -172,7 +172,9 @@ func (s *Server) createPayment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"page_url": checkoutURL})
 }
 
-func (s *Server) failPayment(ctx context.Context, id uuid.UUID) {
+func (s *Server) failPayment(_ context.Context, id uuid.UUID) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
 	_, err := s.db.ExecContext(ctx, `UPDATE booking_payments SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'creating'`, id)
 	if err != nil {
 		// A stuck "creating" row is rejected safely on the next retry and is

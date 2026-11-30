@@ -4,7 +4,10 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -56,5 +59,27 @@ func TestCanonicalGatewayURLUsesPublicOrigin(t *testing.T) {
 func TestCanonicalGatewayURLRejectsUnexpectedPath(t *testing.T) {
 	if _, err := canonicalGatewayURL("http://payment-mock:8000/admin", "http://localhost:8000"); err == nil {
 		t.Fatal("unexpected gateway path was accepted")
+	}
+}
+
+func TestPaymentAndBookingEndpointsRequireSession(t *testing.T) {
+	server := NewServer(nil, Config{DemoAuthEnabled: true})
+	for _, path := range []string{"/api/bookings", "/api/bookings/97d7e353-675c-48bf-a192-9b6d0a9acff9/payment"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+		response := httptest.NewRecorder()
+		server.Routes().ServeHTTP(response, req)
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("POST %s got %d, want %d", path, response.Code, http.StatusUnauthorized)
+		}
+	}
+}
+
+func TestWebhookRejectsMissingSignatureBeforeDatabaseAccess(t *testing.T) {
+	server := NewServer(nil, Config{WebhookSecret: "test-secret"})
+	req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{"status":"paid"}`))
+	response := httptest.NewRecorder()
+	server.Routes().ServeHTTP(response, req)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("webhook got %d, want %d", response.Code, http.StatusForbidden)
 	}
 }

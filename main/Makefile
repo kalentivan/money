@@ -4,8 +4,7 @@ export PROJECT_ROOT=$(CURDIR)
 .PHONY: app-run fmt vet lint test check
 
 app-run:
-	go mod tidy && \
-	go run cmd/app/main.go
+	go run ./cmd/app
 fmt:
 	go fmt ./...
 
