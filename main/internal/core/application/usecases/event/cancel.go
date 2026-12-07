@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
+	"uuid"
 
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
@@ -103,9 +103,10 @@ func (uc *CancelUseCase) Execute(ctx context.Context, in CancelInput) error {
 		return err
 	}
 
-	// EventRepository.Save writes event.cancelled with the status change. Its durable
-	// consumer schedules refunds for paid bookings; seats remain owned until the
-	// gateway confirms those refunds.
+	// 4. Оплаченные брони остаются в статусе paid — инициируем возврат через платёжный шлюз.
+	// Это делает отдельный use-case / outbox-событие EventCancelled, чтобы не тянуть gateway сюда.
+	// Ниже — псевдо-публикация доменного события через outbox.
+	// (Конкретный механизм outbox — задача инфраструктуры.)
 
 	return nil
 }

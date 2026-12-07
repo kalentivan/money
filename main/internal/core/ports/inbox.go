@@ -3,7 +3,7 @@ package ports
 import (
 	"context"
 	"errors"
-	"github.com/google/uuid"
+	"uuid"
 )
 
 // Имена consumer'ов для таблицы inbox.
@@ -26,7 +26,7 @@ func NewInboxMessage(consumer string, messageID uuid.UUID) InboxMessage {
 
 // IsValid сообщает, что событие можно проверять и фиксировать в inbox.
 func (m InboxMessage) IsValid() bool {
-	return m.Consumer != "" && m.MessageID != uuid.Nil
+	return m.Consumer != "" && m.MessageID != uuid.Nil()
 }
 
 var (

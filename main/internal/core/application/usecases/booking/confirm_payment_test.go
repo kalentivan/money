@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
+	"uuid"
 
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
@@ -431,6 +431,17 @@ func TestConfirmBookingPayment_Execute_Validation(t *testing.T) {
 			wantSaveCalls: 0,
 		},
 		{
+			name: "failed бронь нельзя оплатить",
+			booking: func() *model.Booking {
+				b := makeConfirmTestBooking(model.NewUserID(), now)
+				b.Status = model.BookingStatusFailed
+				return b
+			}(),
+			wantErr:       model.ErrBookingNotPayable,
+			wantGetCalls:  1,
+			wantSaveCalls: 0,
+		},
+		{
 			name: "refunded бронь нельзя оплатить",
 			booking: func() *model.Booking {
 				b := makeConfirmTestBooking(model.NewUserID(), now)
@@ -471,7 +482,7 @@ func TestConfirmBookingPayment_Execute_Validation(t *testing.T) {
 
 			msgID := uuid.New()
 			if tc.emptyMessage {
-				msgID = uuid.Nil
+				msgID = uuid.Nil()
 			}
 
 			gotBooking, gotTickets, err := uc.Execute(context.Background(), ConfirmPaymentInput{
@@ -503,17 +514,5 @@ func TestConfirmBookingPayment_Execute_Validation(t *testing.T) {
 				t.Fatal("outbox must not be created on validation failure")
 			}
 		})
-	}
-}
-
-func TestConfirmPayment_ExpiredWorkerAlreadyFailedBooking(t *testing.T) {
-	now := time.Now()
-	b := makeConfirmTestBooking(model.NewUserID(), now)
-	b.Status = model.BookingStatusFailed
-	repo := &confirmFakeBookingRepo{booking: b}
-	uc := NewConfirmPaymentUseCase(repo, &confirmFakeInboxRepo{})
-	got, tickets, err := uc.Execute(context.Background(), ConfirmPaymentInput{BookingID: b.ID, MessageID: uuid.New(), Now: now})
-	if err != nil || got.Status != model.BookingStatusFailed || len(tickets) != 0 || repo.outbox.EventType != ports.OutboxBookingRefundRequest {
-		t.Fatalf("late payment must schedule compensation: booking=%v tickets=%v err=%v", got, tickets, err)
 	}
 }

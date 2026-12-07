@@ -3,8 +3,8 @@ package model
 import (
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
 	"time"
+	"uuid"
 )
 
 var (
@@ -27,7 +27,6 @@ const (
 )
 
 type Ticket struct {
-	Code   string
 	ID     TicketID
 	SeatID SeatID
 	Status TicketStatus

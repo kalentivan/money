@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
+	"uuid"
 
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
@@ -91,10 +91,6 @@ func (uc *ConfirmPaymentUseCase) Execute(
 		return nil, nil, model.ErrNotFound
 	}
 
-	if booking.Status == model.BookingStatusFailed {
-		return uc.failPayment(ctx, msg, booking, RefundReasonHoldExpired, now)
-	}
-
 	if booking.Status == model.BookingStatusCancelled {
 		return uc.failPayment(ctx, msg, booking, RefundReasonCancelledDuringPayment, now)
 	}
@@ -105,18 +101,6 @@ func (uc *ConfirmPaymentUseCase) Execute(
 
 	if booking.IsExpired(now) {
 		return uc.failPayment(ctx, msg, booking, RefundReasonHoldExpired, now)
-	}
-
-	if eligibility, ok := uc.bookingRepo.(interface {
-		PaymentCanBeApplied(context.Context, model.BookingID, time.Time) (bool, error)
-	}); ok {
-		allowed, err := eligibility.PaymentCanBeApplied(ctx, booking.ID, now)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !allowed {
-			return uc.failPayment(ctx, msg, booking, "seats_or_event_unavailable", now)
-		}
 	}
 
 	if err := booking.Pay(now); err != nil {

@@ -11,7 +11,7 @@
   extends: .go-base
   stage: lint
   image:
-    name: golangci/golangci-lint:v2.1.6
+    name: golangci/golangci-lint:v2.14.0
     entrypoint: [""]
   script:
     - golangci-lint version

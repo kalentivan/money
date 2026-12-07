@@ -1,5 +1,5 @@
 .go-base:
-  image: golang:1.23.2
+  image: golang:1.27.1
   tags:
     - docker
   interruptible: true
