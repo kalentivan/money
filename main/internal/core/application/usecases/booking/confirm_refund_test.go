@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"uuid"
+	"github.com/google/uuid"
 
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
@@ -270,7 +270,7 @@ func TestConfirmBookingRefund_Execute_Validation(t *testing.T) {
 
 			msgID := uuid.New()
 			if tc.emptyMessage {
-				msgID = uuid.Nil()
+				msgID = uuid.Nil
 			}
 
 			bookingID := model.NewBookingID()

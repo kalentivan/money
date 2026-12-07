@@ -1,0 +1,56 @@
+# Isolated test services only; this does not assemble the unfinished application.
+name: payment-check
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: payment_test
+      POSTGRES_PASSWORD: local-test-only
+      POSTGRES_DB: acquiremock_db
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/001-test-db.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U payment_test -d acquiremock_db]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  acquiremock:
+    build:
+      context: https://github.com/ashfromsky/acquiremock.git#26f47bc68f7b6079fe424c21982533f018320c4c
+    command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000", --workers, "1"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://payment_test:local-test-only@db:5432/acquiremock_db
+      WEBHOOK_SECRET: payment-test-secret
+      BASE_URL: http://localhost:8000
+      CURRENCY_CODE: RUB
+      CURRENCY_SYMBOL: "₽"
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+      interval: 3s
+      timeout: 4s
+      retries: 40
+
+  check:
+    image: golang:1.23.2
+    working_dir: /src/main
+    volumes:
+      - ../..:/src:ro
+    environment:
+      ACQUIREMOCK_URL: http://acquiremock:8000
+      ACQUIREMOCK_PUBLIC_URL: http://localhost:8000
+      ACQUIREMOCK_DATABASE_URL: postgres://payment_test:local-test-only@db:5432/acquiremock_db?sslmode=disable
+      ACQUIREMOCK_WEBHOOK_URL: http://check:8091/webhook
+      PAYMENT_WEBHOOK_LISTEN: ":8091"
+      PAYMENT_WEBHOOK_SECRET: payment-test-secret
+      PAYMENT_TEST_DATABASE_URL: postgres://payment_test:local-test-only@db:5432/ticketing_test?sslmode=disable
+      PAYMENT_MANUAL: ${PAYMENT_MANUAL:-false}
+    command: [go, test, -race, -tags=acquiremock, -run, TestExternalAcquireMock, -count=1, -v, ./tests/payment]
+    depends_on:
+      acquiremock:
+        condition: service_healthy

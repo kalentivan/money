@@ -1,8 +1,8 @@
 package ports
 
 import (
+	"github.com/google/uuid"
 	"time"
-	"uuid"
 )
 
 type OutboxID uuid.UUID

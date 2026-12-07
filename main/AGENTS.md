@@ -1,6 +1,6 @@
 # Сервис main
 
-Основной сервис билетной платформы. Модуль `gitlab.nordclan/multistack-go/graduation-work-4`, Go 1.27.1. Все команды выполнять из каталога `main/`.
+Основной сервис билетной платформы. Модуль `gitlab.nordclan/multistack-go/graduation-work-4`, Go 1.23.2. Все команды выполнять из каталога `main/`.
 
 ## Команды
 
