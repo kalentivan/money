@@ -35,9 +35,14 @@ docker compose -f payments/tests/compose.yml up --build --renew-anon-volumes --a
 такое чтение используется только в проверке, не в production-модуле.
 
 Ожидаемый результат в логе check: шаги 1–6 и `PASS`. При ошибке команда вернёт
-ненулевой код. Повторный запуск требует свежей тестовой БД; флаг
-`--renew-anon-volumes` обновляет только anonymous volumes этого тестового проекта.
-Рабочие БД приложения и их volumes к этому Compose не подключены.
+ненулевой код. Перед повторным сценарием очистите тестовую БД:
+
+```powershell
+docker compose -f payments/tests/compose.yml down -v
+```
+
+Эта команда удаляет только контейнеры и volumes тестового проекта
+`payment-check`. Рабочие БД приложения к этому Compose не подключены.
 
 ## Ручной показ в браузере
 
@@ -46,7 +51,7 @@ $env:PAYMENT_MANUAL = "true"
 docker compose -f payments/tests/compose.yml up --build --renew-anon-volumes --abort-on-container-exit --exit-code-from check
 ```
 
-Go-тест выведет ссылку `http://localhost:8000/checkout/...` и будет ждать 5 минут.
+Go-тест выведет ссылку `http://localhost:18000/checkout/...` и будет ждать 5 минут.
 Откройте её в браузере, введите карту `4444 4444 4444 4444`, срок `12/29`, CVV `123`
 и тестовый email. Сгенерированный OTP появится в логах сервиса acquiremock —
 SMTP на этом стенде не настроен. После подтверждения в логе check появятся
@@ -59,8 +64,41 @@ docker compose -f payments/tests/compose.yml down -v
 Remove-Item Env:PAYMENT_MANUAL -ErrorAction SilentlyContinue
 ```
 
-Порт 8000 должен быть свободен. Если занят, остановите другой локальный mock
-или измените public URL и опубликованный порт в тестовом Compose.
+Стенд использует внешний порт `18000`, чтобы не конфликтовать с другими
+локальными сервисами на `8000`. Внутри Docker AcquireMock по-прежнему слушает
+`8000`. Если `18000` тоже занят, перед запуском задайте другой свободный порт:
+
+```powershell
+$env:ACQUIREMOCK_TEST_PORT = "18001"
+```
+
+Compose одновременно изменит опубликованный порт и ссылки checkout.
+Для OTP в ручном режиме откройте второе окно PowerShell из корня проекта:
+
+```powershell
+docker compose -f payments/tests/compose.yml logs -f acquiremock
+```
+
+## Запуск в фоне
+
+Флаг `-d` нельзя сочетать с `--abort-on-container-exit` и `--exit-code-from`.
+В фоновом режиме используйте отдельную команду и затем откройте логи:
+
+```powershell
+docker compose -f payments/tests/compose.yml up -d --build --renew-anon-volumes
+docker compose -f payments/tests/compose.yml logs -f check acquiremock
+```
+
+`PAYMENT_MANUAL=true` включает тот же ручной сценарий; без него тест оплатит
+счёт автоматически. После `PASS` контейнер `check` завершается, а БД и провайдер
+продолжают работать. `Ctrl+C` прекращает просмотр логов. Результат контейнера:
+
+```powershell
+docker compose -f payments/tests/compose.yml ps -a check
+```
+
+Успех — `Exited (0)` вместе с `PASS` в логах. После проверки остановите тестовый
+стенд командой `docker compose -f payments/tests/compose.yml down -v`.
 
 ## Если сервисы уже запущены отдельно
 

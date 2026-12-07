@@ -22,11 +22,11 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://payment_test:local-test-only@db:5432/acquiremock_db
       WEBHOOK_SECRET: payment-test-secret
-      BASE_URL: http://localhost:8000
+      BASE_URL: http://localhost:${ACQUIREMOCK_TEST_PORT:-18000}
       CURRENCY_CODE: RUB
       CURRENCY_SYMBOL: "₽"
     ports:
-      - "8000:8000"
+      - "${ACQUIREMOCK_TEST_PORT:-18000}:8000"
     depends_on:
       db:
         condition: service_healthy
@@ -43,7 +43,7 @@ services:
       - ../..:/src:ro
     environment:
       ACQUIREMOCK_URL: http://acquiremock:8000
-      ACQUIREMOCK_PUBLIC_URL: http://localhost:8000
+      ACQUIREMOCK_PUBLIC_URL: http://localhost:${ACQUIREMOCK_TEST_PORT:-18000}
       ACQUIREMOCK_DATABASE_URL: postgres://payment_test:local-test-only@db:5432/acquiremock_db?sslmode=disable
       ACQUIREMOCK_WEBHOOK_URL: http://check:8091/webhook
       PAYMENT_WEBHOOK_LISTEN: ":8091"
