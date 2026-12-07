@@ -24,24 +24,33 @@
 Оригинальная бизнес-логика use cases не изменена.
 
 ```go
-client := &acquiremock.Client{
+client, err := acquiremock.NewClient(acquiremock.Config{
     BaseURL: "http://acquiremock:8000",
     PublicURL: "http://localhost:8000",
     WebhookURL: "http://application/webhook",
     ReturnURL: "http://application/booking",
+})
+if err != nil {
+    return err
 }
 invoices := &postgres.InvoiceRepository{DB: db}
-payments := &payment.Service{
-    Bookings: bookingRepository, Invoices: invoices,
-    Gateway: client, Currency: "RUB",
+payments, err := payment.NewService(bookingRepository, invoices, client, "RUB")
+if err != nil {
+    return err
 }
-webhook := &httpadapter.PaymentWebhook{
-    Secret: webhookSecret, Payments: payments,
-    Confirm: booking.NewConfirmPaymentUseCase(bookingRepository, inboxRepository),
+webhook, err := httpadapter.NewPaymentWebhook(
+    webhookSecret, payments,
+    booking.NewConfirmPaymentUseCase(bookingRepository, inboxRepository),
+)
+if err != nil {
+    return err
 }
 // Зарегистрировать webhook в существующем router на POST /webhook.
 // В имеющемся consumer booking.pay.request:
 invoice, err := payments.CreateInvoice(ctx, bookingID, time.Now())
+if err != nil {
+    return err
+}
 // Вернуть invoice.PageURL пользователю через существующее API.
 ```
 
@@ -49,7 +58,8 @@ invoice, err := payments.CreateInvoice(ctx, bookingID, time.Now())
 `booking.pay.request`. `CreateInvoice` вызывается из доверенного обработчика этого
 события, загружает бронь и берёт цену из БД, не из клиентского JSON. Перед выдачей
 ссылки существующее API проверяет владельца. После запроса оплаты стоимость
-брони должна быть зафиксирована основным приложением.
+брони должна быть зафиксирована основным приложением. При повторном запросе
+модуль заново проверяет статус, срок и сумму брони перед возвратом готовой ссылки.
 
 Webhook сверяет подпись HMAC-SHA256, внешний ID, reference и сумму, затем вызывает
 оригинальный `ConfirmPaymentUseCase`. Билеты, статус, Inbox и Outbox сохраняет
@@ -67,8 +77,11 @@ upstream не включает её в callback; если она передан�
 
 Upstream не гарантирует идемпотентность создания счёта: поэтому модуль сначала
 фиксирует единственную попытку. Если ответ потерян, повтор возвращает
-`ErrInvoiceCreating`, а не создаёт ещё один счёт. Найденный при сверке внешний ID
-можно сохранить через InvoiceRepository.Save; без сверки не удаляйте попытку.
+`ErrInvoiceCreating`, а не создаёт ещё один счёт. Ошибка сохраняет исходную
+причину через `errors.Is`/`errors.As`. Если внешний счёт создан, но запись в БД
+не удалась, метод возвращает его ID и ссылку вместе с ошибкой. Найденный при
+сверке внешний ID можно сохранить через InvoiceRepository.Save; без сверки
+не удаляйте попытку.
 Реализация API возврата внешнего провайдера в этот минимальный модуль не входит;
 исходные RefundUseCase и события возврата остаются в основном проекте.
 
@@ -77,7 +90,7 @@ Upstream не гарантирует идемпотентность создан
 Из `main/`: `make check`, `make test`, `go build ./...`.
 Для SQL-адаптера: `TEST_DATABASE_URL=<отдельная пустая БД> go test -tags=integration ./...`.
 Тесты проверяют конкурентное создание, повторные callback, подпись, сумму,
-валюту и неопределённый ответ провайдера. pgx используется в integration-тесте
+валюту, неопределённый ответ провайдера, отмену контекста и некорректные HTTP-ответы. pgx используется в integration-тесте
 как драйвер; production-адаптер принимает уже созданный `*sql.DB` приложения.
 
 Для сегодняшней демонстрации с настоящим внешним AcquireMock см.

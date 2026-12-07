@@ -3,163 +3,249 @@ package payment
 import (
 	"context"
 	"errors"
-	"github.com/google/uuid"
-	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
-	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
 )
 
-type bookings struct {
-	ports.BookingRepository
-	b *model.Booking
+var testNow = time.Date(2026, time.December, 8, 12, 0, 0, 0, time.UTC)
+
+type bookingReaderStub struct {
+	booking *model.Booking
+	err     error
 }
 
-func (r bookings) GetByID(context.Context, model.BookingID) (*model.Booking, error) { return r.b, nil }
-
-type invoices struct {
-	mu     sync.Mutex
-	i      ports.Invoice
-	exists bool
+func (r bookingReaderStub) GetByID(context.Context, model.BookingID) (*model.Booking, error) {
+	return r.booking, r.err
 }
 
-func (r *invoices) GetByBooking(context.Context, model.BookingID) (ports.Invoice, error) {
+type invoiceStore struct {
+	mu      sync.Mutex
+	invoice ports.Invoice
+	exists  bool
+	saveErr error
+}
+
+func (r *invoiceStore) GetByBooking(_ context.Context, id model.BookingID) (ports.Invoice, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.exists {
-		return r.i, model.ErrNotFound
+	if !r.exists || r.invoice.BookingID != id {
+		return ports.Invoice{}, model.ErrNotFound
 	}
-	return r.i, nil
+	return r.invoice, nil
 }
-func (r *invoices) GetByPayment(ctx context.Context, id uuid.UUID) (ports.Invoice, error) {
-	i, e := r.GetByBooking(ctx, model.BookingID{})
-	if e == nil && i.PaymentID != id {
-		e = model.ErrNotFound
+func (r *invoiceStore) GetByPayment(_ context.Context, id uuid.UUID) (ports.Invoice, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.exists || r.invoice.PaymentID != id {
+		return ports.Invoice{}, model.ErrNotFound
 	}
-	return i, e
+	return r.invoice, nil
 }
-func (r *invoices) Reserve(_ context.Context, i ports.Invoice) (bool, error) {
+func (r *invoiceStore) Reserve(_ context.Context, invoice ports.Invoice) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.exists {
 		return false, nil
 	}
-	r.i = i
+	r.invoice = invoice
 	r.exists = true
 	return true, nil
 }
-func (r *invoices) Save(_ context.Context, i ports.Invoice) error {
+func (r *invoiceStore) Save(_ context.Context, invoice ports.Invoice) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.i = i
+	if r.saveErr != nil {
+		return r.saveErr
+	}
+	r.invoice = invoice
 	return nil
 }
 
-type gateway struct {
+type gatewayStub struct {
 	calls atomic.Int32
-	fail  bool
+	err   error
 }
 
-func (g *gateway) CreateInvoice(_ context.Context, i ports.Invoice) (ports.Invoice, error) {
+func (g *gatewayStub) CreateInvoice(_ context.Context, invoice ports.Invoice) (ports.Invoice, error) {
 	g.calls.Add(1)
-	if g.fail {
-		return i, errors.New("HTTP response lost")
+	if g.err != nil {
+		return invoice, g.err
 	}
-	i.PaymentID = uuid.New()
-	i.PageURL = "http://provider/checkout/" + i.PaymentID.String()
-	return i, nil
+	invoice.PaymentID = uuid.New()
+	invoice.PageURL = "https://provider/checkout/" + invoice.PaymentID.String()
+	return invoice, nil
 }
-func fixture() (*Service, *model.Booking, *gateway) {
-	b := &model.Booking{ID: model.NewBookingID(), Status: model.BookingStatusPending, TotalPrice: 1500, ExpiresAt: time.Now().Add(time.Hour)}
-	g := &gateway{}
-	return &Service{Bookings: bookings{b: b}, Invoices: &invoices{}, Gateway: g, Currency: "RUB"}, b, g
+
+func newFixture(t *testing.T) (*Service, *model.Booking, *invoiceStore, *gatewayStub) {
+	t.Helper()
+	booking := &model.Booking{ID: model.NewBookingID(), Status: model.BookingStatusPending, TotalPrice: 1500, ExpiresAt: testNow.Add(time.Hour)}
+	store, gateway := &invoiceStore{}, &gatewayStub{}
+	service, err := NewService(bookingReaderStub{booking: booking}, store, gateway, "RUB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service, booking, store, gateway
 }
+
 func TestCreateInvoice(t *testing.T) {
-	for _, tt := range []struct {
+	tests := []struct {
 		name    string
 		status  model.BookingStatus
 		expired bool
-		want    error
-	}{{"pending", model.BookingStatusPending, false, nil}, {"cancelled", model.BookingStatusCancelled, false, model.ErrBookingPay}, {"expired boundary", model.BookingStatusPending, true, model.ErrBookingExpired}} {
+		wantErr error
+	}{
+		{name: "pending", status: model.BookingStatusPending},
+		{name: "cancelled", status: model.BookingStatusCancelled, wantErr: model.ErrBookingPay},
+		{name: "expiry boundary", status: model.BookingStatusPending, expired: true, wantErr: model.ErrBookingExpired},
+	}
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s, b, g := fixture()
-			b.Status = tt.status
-			now := time.Now()
+			service, booking, _, gateway := newFixture(t)
+			booking.Status = tt.status
+			now := testNow
 			if tt.expired {
-				now = b.ExpiresAt
+				now = booking.ExpiresAt
 			}
-			i, e := s.CreateInvoice(context.Background(), b.ID, now)
-			if !errors.Is(e, tt.want) {
-				t.Fatalf("error=%v, want %v", e, tt.want)
+			invoice, err := service.CreateInvoice(context.Background(), booking.ID, now)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("error=%v, want %v", err, tt.wantErr)
 			}
-			if tt.want == nil {
-				if i.Amount != b.TotalPrice {
-					t.Fatal("wrong server price")
+			if tt.wantErr != nil {
+				if gateway.calls.Load() != 0 {
+					t.Fatal("gateway called for unpayable booking")
 				}
-				again, e := s.CreateInvoice(context.Background(), b.ID, now)
-				if e != nil || again.PaymentID != i.PaymentID || g.calls.Load() != 1 {
-					t.Fatal("duplicate created another invoice")
-				}
-			} else if g.calls.Load() != 0 {
-				t.Fatal("gateway called for unpayable booking")
+				return
+			}
+			if invoice.Amount != booking.TotalPrice {
+				t.Fatal("invoice did not use authoritative booking price")
+			}
+			repeated, err := service.CreateInvoice(context.Background(), booking.ID, now)
+			if err != nil || repeated.PaymentID != invoice.PaymentID || gateway.calls.Load() != 1 {
+				t.Fatalf("duplicate invoice: %+v, error=%v", repeated, err)
 			}
 		})
 	}
 }
+
+func TestCreateInvoiceRevalidatesExistingAttempt(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		change  func(*model.Booking)
+		wantErr error
+	}{
+		{"cancelled", func(b *model.Booking) { b.Status = model.BookingStatusCancelled }, model.ErrBookingPay},
+		{"expired", func(b *model.Booking) { b.ExpiresAt = testNow }, model.ErrBookingExpired},
+		{"price changed", func(b *model.Booking) { b.TotalPrice++ }, ports.ErrPaymentMismatch},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			service, booking, _, gateway := newFixture(t)
+			if _, err := service.CreateInvoice(context.Background(), booking.ID, testNow); err != nil {
+				t.Fatal(err)
+			}
+			tt.change(booking)
+			_, err := service.CreateInvoice(context.Background(), booking.ID, testNow)
+			if !errors.Is(err, tt.wantErr) || gateway.calls.Load() != 1 {
+				t.Fatalf("stale invoice accepted: %v", err)
+			}
+		})
+	}
+}
+
 func TestConcurrentRequests(t *testing.T) {
-	s, b, g := fixture()
-	var wg sync.WaitGroup
-	for i := 0; i < 30; i++ {
-		wg.Add(1)
+	service, booking, _, gateway := newFixture(t)
+	var requests sync.WaitGroup
+	for range 30 {
+		requests.Add(1)
 		go func() {
-			defer wg.Done()
-			_, e := s.CreateInvoice(context.Background(), b.ID, time.Now())
-			if e != nil && !errors.Is(e, ports.ErrInvoiceCreating) {
-				t.Errorf("create: %v", e)
+			defer requests.Done()
+			_, err := service.CreateInvoice(context.Background(), booking.ID, testNow)
+			if err != nil && !errors.Is(err, ports.ErrInvoiceCreating) {
+				t.Errorf("create invoice: %v", err)
 			}
 		}()
 	}
-	wg.Wait()
-	if g.calls.Load() != 1 {
-		t.Fatalf("gateway calls=%d", g.calls.Load())
+	requests.Wait()
+	if got := gateway.calls.Load(); got != 1 {
+		t.Fatalf("provider calls=%d, want 1", got)
 	}
 }
+
 func TestUnknownProviderOutcome(t *testing.T) {
-	s, b, g := fixture()
-	g.fail = true
-	_, e := s.CreateInvoice(context.Background(), b.ID, time.Now())
-	if e == nil {
-		t.Fatal("lost response accepted")
+	service, booking, _, gateway := newFixture(t)
+	cause := context.DeadlineExceeded
+	gateway.err = cause
+	_, err := service.CreateInvoice(context.Background(), booking.ID, testNow)
+	if !errors.Is(err, ports.ErrInvoiceCreating) || !errors.Is(err, cause) {
+		t.Fatalf("lost uncertainty or original error: %v", err)
 	}
-	_, e = s.CreateInvoice(context.Background(), b.ID, time.Now())
-	if !errors.Is(e, ports.ErrInvoiceCreating) || g.calls.Load() != 1 {
-		t.Fatal("uncertain operation retried")
+	_, err = service.CreateInvoice(context.Background(), booking.ID, testNow)
+	if !errors.Is(err, ports.ErrInvoiceCreating) || gateway.calls.Load() != 1 {
+		t.Fatal("uncertain operation was retried")
 	}
 }
+
+func TestSaveFailurePreservesProviderInvoice(t *testing.T) {
+	service, booking, store, gateway := newFixture(t)
+	cause := errors.New("database connection lost")
+	store.saveErr = cause
+	invoice, err := service.CreateInvoice(context.Background(), booking.ID, testNow)
+	if !errors.Is(err, ports.ErrInvoiceCreating) || !errors.Is(err, cause) {
+		t.Fatalf("save error=%v", err)
+	}
+	if invoice.PaymentID == uuid.Nil || invoice.PageURL == "" {
+		t.Fatal("provider invoice lost; reconciliation is impossible")
+	}
+	_, err = service.CreateInvoice(context.Background(), booking.ID, testNow)
+	if !errors.Is(err, ports.ErrInvoiceCreating) || gateway.calls.Load() != 1 {
+		t.Fatal("save failure caused another provider request")
+	}
+}
+
 func TestVerify(t *testing.T) {
-	for _, tt := range []struct {
-		name     string
-		delta    model.Money
-		currency string
-		other    bool
-		want     bool
-	}{{"fixed currency", 0, "", false, true}, {"explicit RUB", 0, "RUB", false, true}, {"wrong amount", 1, "RUB", false, false}, {"wrong currency", 0, "USD", false, false}, {"wrong reference", 0, "RUB", true, false}} {
+	tests := []struct {
+		name         string
+		delta        model.Money
+		currency     string
+		otherBooking bool
+		wantErr      error
+	}{
+		{name: "fixed provider currency"},
+		{name: "explicit RUB", currency: "RUB"},
+		{name: "wrong amount", delta: 1, currency: "RUB", wantErr: ports.ErrPaymentMismatch},
+		{name: "wrong currency", currency: "USD", wantErr: ports.ErrPaymentMismatch},
+		{name: "wrong reference", otherBooking: true, currency: "RUB", wantErr: ports.ErrPaymentMismatch},
+	}
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s, b, _ := fixture()
-			i, e := s.CreateInvoice(context.Background(), b.ID, time.Now())
-			if e != nil {
-				t.Fatal(e)
+			service, booking, _, _ := newFixture(t)
+			invoice, err := service.CreateInvoice(context.Background(), booking.ID, testNow)
+			if err != nil {
+				t.Fatal(err)
 			}
-			id := b.ID
-			if tt.other {
-				id = model.NewBookingID()
+			bookingID := booking.ID
+			if tt.otherBooking {
+				bookingID = model.NewBookingID()
 			}
-			_, e = s.Verify(context.Background(), i.PaymentID, id, i.Amount+tt.delta, tt.currency)
-			if (e == nil) != tt.want {
-				t.Fatalf("verification=%v", e)
+			_, err = service.Verify(context.Background(), invoice.PaymentID, bookingID, invoice.Amount+tt.delta, tt.currency)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("verify error=%v, want %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestServiceRequiresDependencies(t *testing.T) {
+	if _, err := NewService(nil, &invoiceStore{}, &gatewayStub{}, "RUB"); err == nil {
+		t.Fatal("missing booking reader accepted")
+	}
+	if _, err := NewService(bookingReaderStub{}, &invoiceStore{}, &gatewayStub{}, ""); err == nil {
+		t.Fatal("empty currency accepted")
 	}
 }

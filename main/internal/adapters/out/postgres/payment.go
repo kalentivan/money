@@ -4,63 +4,91 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+
 	"github.com/google/uuid"
+
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
 )
 
-// InvoiceRepository only owns payment metadata, not bookings, seats or tickets.
+// InvoiceRepository owns payment metadata, not bookings, seats or tickets.
 type InvoiceRepository struct{ DB *sql.DB }
 
-func scan(row *sql.Row) (ports.Invoice, error) {
-	var i ports.Invoice
-	var booking uuid.UUID
-	var payment sql.NullString
-	var page sql.NullString
-	e := row.Scan(&booking, &payment, &i.Amount, &i.Currency, &page)
-	if errors.Is(e, sql.ErrNoRows) {
-		return i, model.ErrNotFound
+const invoiceColumns = `booking_id, payment_id::text, amount, currency, page_url`
+
+func scanInvoice(row *sql.Row) (ports.Invoice, error) {
+	var invoice ports.Invoice
+	var bookingID uuid.UUID
+	var paymentID, pageURL sql.NullString
+	if err := row.Scan(&bookingID, &paymentID, &invoice.Amount, &invoice.Currency, &pageURL); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return invoice, model.ErrNotFound
+		}
+		return invoice, err
 	}
-	if e != nil {
-		return i, e
+	invoice.BookingID = model.BookingID(bookingID)
+	if paymentID.Valid {
+		parsedID, err := uuid.Parse(paymentID.String)
+		if err != nil {
+			return ports.Invoice{}, fmt.Errorf("decode stored provider payment ID: %w", err)
+		}
+		invoice.PaymentID = parsedID
 	}
-	i.BookingID = model.BookingID(booking)
-	if payment.Valid {
-		i.PaymentID, e = uuid.Parse(payment.String)
-	}
-	i.PageURL = page.String
-	return i, e
+	invoice.PageURL = pageURL.String
+	return invoice, nil
 }
 
-const columns = `booking_id,payment_id::text,amount,currency,page_url`
+func (r *InvoiceRepository) GetByBooking(ctx context.Context, bookingID model.BookingID) (ports.Invoice, error) {
+	invoice, err := scanInvoice(r.DB.QueryRowContext(ctx, `SELECT `+invoiceColumns+` FROM payment_invoices WHERE booking_id = $1`, uuid.UUID(bookingID)))
+	if err != nil {
+		return invoice, fmt.Errorf("get invoice by booking: %w", err)
+	}
+	return invoice, nil
+}
 
-func (r *InvoiceRepository) GetByBooking(ctx context.Context, id model.BookingID) (ports.Invoice, error) {
-	return scan(r.DB.QueryRowContext(ctx, `SELECT `+columns+` FROM payment_invoices WHERE booking_id=$1`, uuid.UUID(id)))
+func (r *InvoiceRepository) GetByPayment(ctx context.Context, paymentID uuid.UUID) (ports.Invoice, error) {
+	invoice, err := scanInvoice(r.DB.QueryRowContext(ctx, `SELECT `+invoiceColumns+` FROM payment_invoices WHERE payment_id = $1`, paymentID))
+	if err != nil {
+		return invoice, fmt.Errorf("get invoice by payment: %w", err)
+	}
+	return invoice, nil
 }
-func (r *InvoiceRepository) GetByPayment(ctx context.Context, id uuid.UUID) (ports.Invoice, error) {
-	return scan(r.DB.QueryRowContext(ctx, `SELECT `+columns+` FROM payment_invoices WHERE payment_id=$1`, id))
+
+func (r *InvoiceRepository) Reserve(ctx context.Context, invoice ports.Invoice) (bool, error) {
+	result, err := r.DB.ExecContext(ctx, `
+  INSERT INTO payment_invoices (booking_id, amount, currency)
+  VALUES ($1, $2, $3)
+  ON CONFLICT (booking_id) DO NOTHING`, uuid.UUID(invoice.BookingID), invoice.Amount, invoice.Currency)
+	if err != nil {
+		return false, fmt.Errorf("reserve invoice attempt: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("read reserved invoice count: %w", err)
+	}
+	return affected == 1, nil
 }
-func (r *InvoiceRepository) Reserve(ctx context.Context, i ports.Invoice) (bool, error) {
-	res, e := r.DB.ExecContext(ctx, `INSERT INTO payment_invoices(booking_id,amount,currency) VALUES($1,$2,$3) ON CONFLICT(booking_id) DO NOTHING`, uuid.UUID(i.BookingID), i.Amount, i.Currency)
-	if e != nil {
-		return false, e
+
+func (r *InvoiceRepository) Save(ctx context.Context, invoice ports.Invoice) error {
+	if invoice.PaymentID == uuid.Nil || invoice.PageURL == "" {
+		return fmt.Errorf("cannot save incomplete provider invoice: %w", ports.ErrPaymentMismatch)
 	}
-	n, e := res.RowsAffected()
-	return n == 1, e
-}
-func (r *InvoiceRepository) Save(ctx context.Context, i ports.Invoice) error {
-	if i.PaymentID == uuid.Nil || i.PageURL == "" {
-		return ports.ErrPaymentMismatch
+	result, err := r.DB.ExecContext(ctx, `
+  UPDATE payment_invoices SET payment_id = $2, page_url = $3
+  WHERE booking_id = $1 AND amount = $4 AND currency = $5
+    AND (payment_id IS NULL OR payment_id = $2)`, uuid.UUID(invoice.BookingID), invoice.PaymentID, invoice.PageURL, invoice.Amount, invoice.Currency)
+	if err != nil {
+		return fmt.Errorf("save provider invoice: %w", err)
 	}
-	res, e := r.DB.ExecContext(ctx, `UPDATE payment_invoices SET payment_id=$2,page_url=$3 WHERE booking_id=$1 AND amount=$4 AND currency=$5 AND (payment_id IS NULL OR payment_id=$2)`, uuid.UUID(i.BookingID), i.PaymentID, i.PageURL, i.Amount, i.Currency)
-	if e != nil {
-		return e
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read saved invoice count: %w", err)
 	}
-	n, e := res.RowsAffected()
-	if e == nil && n != 1 {
-		return ports.ErrPaymentMismatch
+	if affected != 1 {
+		return fmt.Errorf("reserved attempt differs from provider invoice: %w", ports.ErrPaymentMismatch)
 	}
-	return e
+	return nil
 }
 
 var _ ports.InvoiceRepository = (*InvoiceRepository)(nil)

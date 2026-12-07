@@ -3,99 +3,128 @@ package payment
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
+	"time"
+
 	"github.com/google/uuid"
+
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
-	"time"
 )
 
-// Service is called by the existing booking.pay.request consumer, after PayUseCase
-// has checked the owner. It does not expose a second booking/payment HTTP API.
-type Service struct {
-	Bookings ports.BookingRepository
-	Invoices ports.InvoiceRepository
-	Gateway  ports.InvoiceGateway
-	Currency string
+// BookingReader is the part of BookingRepository needed by this service.
+type BookingReader interface {
+	GetByID(context.Context, model.BookingID) (*model.Booking, error)
 }
 
-func (s *Service) CreateInvoice(ctx context.Context, id model.BookingID, now time.Time) (ports.Invoice, error) {
+// Service handles trusted booking.pay.request events after PayUseCase has
+// authorized the owner. It does not expose another booking/payment HTTP API.
+type Service struct {
+	bookings BookingReader
+	invoices ports.InvoiceRepository
+	gateway  ports.InvoiceGateway
+	currency string
+}
+
+func NewService(bookings BookingReader, invoices ports.InvoiceRepository, gateway ports.InvoiceGateway, currency string) (*Service, error) {
+	if bookings == nil || invoices == nil || gateway == nil {
+		return nil, errors.New("payment service: bookings, invoices and gateway are required")
+	}
+	if currency == "" || strings.TrimSpace(currency) != currency {
+		return nil, errors.New("payment service: a non-empty currency without surrounding whitespace is required")
+	}
+	return &Service{bookings: bookings, invoices: invoices, gateway: gateway, currency: currency}, nil
+}
+
+// CreateInvoice reserves one durable attempt before contacting the provider.
+// On an uncertain save error it returns the provider invoice alongside the error
+// so its external ID is available for reconciliation.
+func (s *Service) CreateInvoice(ctx context.Context, bookingID model.BookingID, now time.Time) (ports.Invoice, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if s.Currency == "" {
-		return ports.Invoice{}, ports.ErrPaymentMismatch
+	booking, err := s.bookings.GetByID(ctx, bookingID)
+	if err != nil {
+		return ports.Invoice{}, fmt.Errorf("load booking for payment: %w", err)
 	}
-	existing, e := s.Invoices.GetByBooking(ctx, id)
-	if e == nil {
-		if existing.PaymentID == uuid.Nil {
-			return existing, ports.ErrInvoiceCreating
-		}
-		return existing, nil
-	}
-	if !errors.Is(e, model.ErrNotFound) {
-		return ports.Invoice{}, e
-	}
-	b, e := s.Bookings.GetByID(ctx, id)
-	if e != nil {
-		return ports.Invoice{}, e
-	}
-	if b == nil {
+	if booking == nil {
 		return ports.Invoice{}, model.ErrNotFound
 	}
-	if b.Status != model.BookingStatusPending {
+	if booking.Status != model.BookingStatusPending {
 		return ports.Invoice{}, model.ErrBookingPay
 	}
-	if !now.Before(b.ExpiresAt) {
+	if !now.Before(booking.ExpiresAt) {
 		return ports.Invoice{}, model.ErrBookingExpired
 	}
-	if b.TotalPrice <= 0 {
-		return ports.Invoice{}, ports.ErrPaymentMismatch
+	if booking.TotalPrice <= 0 {
+		return ports.Invoice{}, fmt.Errorf("non-positive booking price: %w", ports.ErrPaymentMismatch)
 	}
-	i := ports.Invoice{BookingID: id, Amount: b.TotalPrice, Currency: s.Currency}
-	reserved, e := s.Invoices.Reserve(ctx, i)
-	if e != nil {
-		return i, e
+
+	existing, err := s.invoices.GetByBooking(ctx, bookingID)
+	if err == nil {
+		return s.readyInvoice(existing, bookingID, booking.TotalPrice)
+	}
+	if !errors.Is(err, model.ErrNotFound) {
+		return ports.Invoice{}, fmt.Errorf("find booking invoice: %w", err)
+	}
+	invoice := ports.Invoice{BookingID: bookingID, Amount: booking.TotalPrice, Currency: s.currency}
+	reserved, err := s.invoices.Reserve(ctx, invoice)
+	if err != nil {
+		return invoice, fmt.Errorf("reserve invoice attempt: %w", err)
 	}
 	if !reserved {
-		return s.existing(ctx, id)
+		existing, err := s.invoices.GetByBooking(ctx, bookingID)
+		if err != nil {
+			return invoice, fmt.Errorf("load concurrent invoice attempt: %w", err)
+		}
+		return s.readyInvoice(existing, bookingID, booking.TotalPrice)
 	}
-	// The upstream API has no idempotent create. Retain the reservation on any
-	// uncertain HTTP/DB error so a retry cannot silently create a second invoice.
-	created, e := s.Gateway.CreateInvoice(ctx, i)
-	if e != nil {
-		return i, e
+
+	// Upstream has no idempotent create. Retain the reservation on every unknown
+	// HTTP/DB outcome so retries cannot silently create another external invoice.
+	created, err := s.gateway.CreateInvoice(ctx, invoice)
+	if err != nil {
+		return invoice, fmt.Errorf("%w: request provider invoice: %w", ports.ErrInvoiceCreating, err)
 	}
-	if created.BookingID != i.BookingID || created.Amount != i.Amount || created.Currency != i.Currency || created.PaymentID == uuid.Nil {
-		return i, ports.ErrPaymentMismatch
+	if created.BookingID != invoice.BookingID || created.Amount != invoice.Amount || created.Currency != invoice.Currency || created.PaymentID == uuid.Nil || created.PageURL == "" {
+		return invoice, fmt.Errorf("provider invoice differs from reserved attempt: %w", ports.ErrPaymentMismatch)
 	}
-	if e = s.Invoices.Save(ctx, created); e != nil {
-		return i, e
+	if err := s.invoices.Save(ctx, created); err != nil {
+		return created, fmt.Errorf("%w: save provider invoice: %w", ports.ErrInvoiceCreating, err)
 	}
 	return created, nil
 }
-func (s *Service) existing(ctx context.Context, id model.BookingID) (ports.Invoice, error) {
-	i, e := s.Invoices.GetByBooking(ctx, id)
-	if e == nil && i.PaymentID == uuid.Nil {
-		e = ports.ErrInvoiceCreating
+
+func (s *Service) readyInvoice(invoice ports.Invoice, bookingID model.BookingID, amount model.Money) (ports.Invoice, error) {
+	if invoice.BookingID != bookingID || invoice.Amount != amount || invoice.Currency != s.currency {
+		return invoice, fmt.Errorf("reserved invoice differs from booking: %w", ports.ErrPaymentMismatch)
 	}
-	return i, e
+	if invoice.PaymentID == uuid.Nil {
+		return invoice, ports.ErrInvoiceCreating
+	}
+	if invoice.PageURL == "" {
+		return invoice, fmt.Errorf("provider invoice has no checkout URL: %w", ports.ErrPaymentMismatch)
+	}
+	return invoice, nil
 }
+
 func (s *Service) Verify(ctx context.Context, paymentID uuid.UUID, bookingID model.BookingID, amount model.Money, currency string) (ports.Invoice, error) {
-	i, e := s.Invoices.GetByPayment(ctx, paymentID)
-	if e != nil {
-		return i, e
+	invoice, err := s.invoices.GetByPayment(ctx, paymentID)
+	if err != nil {
+		return ports.Invoice{}, fmt.Errorf("find provider invoice: %w", err)
 	}
-	// Upstream AcquireMock omits currency; its configured single currency is part
-	// of the provider contract. A supplied currency must still match exactly.
-	if i.PaymentID != paymentID || i.BookingID != bookingID || i.Amount != amount || i.Currency != s.Currency || (currency != "" && currency != i.Currency) {
-		return i, ports.ErrPaymentMismatch
+	// Upstream omits currency; its configured single currency is part of the
+	// provider contract. A supplied currency must still match exactly.
+	if invoice.PaymentID != paymentID || invoice.BookingID != bookingID || invoice.Amount != amount || invoice.Currency != s.currency || (currency != "" && currency != invoice.Currency) {
+		return invoice, ports.ErrPaymentMismatch
 	}
-	b, e := s.Bookings.GetByID(ctx, bookingID)
-	if e != nil {
-		return i, e
+	booking, err := s.bookings.GetByID(ctx, bookingID)
+	if err != nil {
+		return invoice, fmt.Errorf("load booking for payment confirmation: %w", err)
 	}
-	if b == nil || b.TotalPrice != i.Amount {
-		return i, ports.ErrPaymentMismatch
+	if booking == nil || booking.TotalPrice != invoice.Amount {
+		return invoice, fmt.Errorf("current booking price differs from invoice: %w", ports.ErrPaymentMismatch)
 	}
-	return i, nil
+	return invoice, nil
 }
