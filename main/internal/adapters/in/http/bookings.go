@@ -1,183 +1,217 @@
 package httpadapter
 
 import (
-	"context"
-	"database/sql"
-	"encoding/json"
-	"net/http"
-	"sort"
-	"strconv"
-	"time"
-
 	"github.com/google/uuid"
-	model "gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/application/usecases/booking"
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
+	"net/http"
+	"time"
 )
 
-type createBookingRequest struct {
-	EventID string   `json:"event_id"`
-	SeatIDs []string `json:"seat_ids"`
+type seatView struct {
+	ID     string           `json:"id"`
+	Row    string           `json:"row"`
+	Number string           `json:"number"`
+	Price  model.Money      `json:"price"`
+	Status model.SeatStatus `json:"status"`
+}
+type eventView struct {
+	ID       string     `json:"id"`
+	Title    string     `json:"title"`
+	StartsAt time.Time  `json:"starts_at"`
+	Seats    []seatView `json:"seats"`
 }
 
+func eventDTO(e *model.Event) eventView {
+	v := eventView{uuid.UUID(e.ID).String(), e.Title, e.StartTime, make([]seatView, 0)}
+	for _, s := range e.Seats {
+		if s.Status == model.SeatStatusFree {
+			v.Seats = append(v.Seats, seatView{uuid.UUID(s.ID).String(), s.Row, s.Number, s.Price, s.Status})
+		}
+	}
+	return v
+}
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	es, e := s.uc.Queries.EventsList(r.Context())
+	if e != nil {
+		respondError(w, e)
+		return
+	}
+	out := make([]eventView, 0, len(es))
+	for _, ev := range es {
+		out = append(out, eventDTO(ev))
+	}
+	writeJSON(w, 200, out)
+}
+func (s *Server) eventSeats(w http.ResponseWriter, r *http.Request) {
+	id, e := uuid.Parse(r.PathValue("id"))
+	if e != nil {
+		writeError(w, 400, "invalid event ID")
+		return
+	}
+	events, e := s.uc.Queries.EventsList(r.Context())
+	if e != nil {
+		respondError(w, e)
+		return
+	}
+	for _, ev := range events {
+		if uuid.UUID(ev.ID) == id {
+			writeJSON(w, 200, eventDTO(ev).Seats)
+			return
+		}
+	}
+	respondError(w, model.ErrNotFound)
+}
+
+type bookingView struct {
+	ID         string              `json:"id"`
+	EventID    string              `json:"event_id"`
+	EventTitle string              `json:"event_title"`
+	Status     model.BookingStatus `json:"status"`
+	Total      model.Money         `json:"total"`
+	ExpiresAt  time.Time           `json:"expires_at"`
+	CreatedAt  time.Time           `json:"created_at"`
+	Tickets    []string            `json:"tickets"`
+}
+
+func bookingDTO(b *model.Booking) bookingView {
+	return bookingView{uuid.UUID(b.ID).String(), uuid.UUID(b.EventID).String(), uuid.UUID(b.EventID).String(), b.Status, b.TotalPrice, b.ExpiresAt, b.CreatedAt, []string{}}
+}
 func (s *Server) createBooking(w http.ResponseWriter, r *http.Request) {
-	userID, ok := s.currentUser(r)
+	u, ok := s.currentUser(r)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "login required")
+		writeError(w, 401, "login required")
 		return
 	}
-	var input createBookingRequest
-	if !decodeJSON(w, r, &input) {
+	var in struct {
+		EventID uuid.UUID   `json:"event_id"`
+		SeatIDs []uuid.UUID `json:"seat_ids"`
+	}
+	if !decodeJSON(w, r, &in) {
 		return
 	}
-	eventID, err := uuid.Parse(input.EventID)
-	if err != nil || len(input.SeatIDs) == 0 || len(input.SeatIDs) > 10 {
-		writeError(w, http.StatusBadRequest, "choose an event and between 1 and 10 seats")
+	if len(in.SeatIDs) == 0 || len(in.SeatIDs) > 10 {
+		writeError(w, 400, "choose 1 to 10 seats")
 		return
 	}
-	seatIDs := make([]uuid.UUID, len(input.SeatIDs))
-	seen := make(map[uuid.UUID]struct{}, len(input.SeatIDs))
-	for i, raw := range input.SeatIDs {
-		seatID, err := uuid.Parse(raw)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid seat ID")
-			return
-		}
-		if _, duplicate := seen[seatID]; duplicate {
-			writeError(w, http.StatusBadRequest, "duplicate seat ID")
-			return
-		}
-		seen[seatID] = struct{}{}
-		seatIDs[i] = seatID
+	ids := make([]model.SeatID, len(in.SeatIDs))
+	for i, id := range in.SeatIDs {
+		ids[i] = model.SeatID(id)
 	}
-	sort.Slice(seatIDs, func(i, j int) bool { return seatIDs[i].String() < seatIDs[j].String() })
-	ctx := r.Context()
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not start booking")
+	b, e := s.uc.Create.Execute(r.Context(), booking.CreateInput{UserID: model.UserID(u), EventID: model.EventID(in.EventID), SeatIDs: ids})
+	if e != nil {
+		respondError(w, e)
 		return
 	}
-	defer tx.Rollback()
-	var eventStatus string
-	var eventStarts time.Time
-	if err := tx.QueryRowContext(ctx, `SELECT status, starts_at FROM events WHERE id = $1 FOR SHARE`, eventID).Scan(&eventStatus, &eventStarts); err != nil {
-		writeError(w, http.StatusNotFound, "event not found")
-		return
-	}
-	now := time.Now().UTC()
-	if eventStatus != "planned" || !eventStarts.After(now) {
-		writeError(w, http.StatusConflict, "event is not available for booking")
-		return
-	}
-	seats := make([]model.Seat, 0, len(seatIDs))
-	for _, seatID := range seatIDs {
-		var dbEventID, row, status string
-		var number int
-		var price int64
-		var expires sql.NullTime
-		err := tx.QueryRowContext(ctx, `
-			SELECT event_id::text, row_label, seat_number, price, status, expires_at
-			FROM event_seats WHERE id = $1 FOR UPDATE`, seatID).Scan(&dbEventID, &row, &number, &price, &status, &expires)
-		if err != nil {
-			writeError(w, http.StatusConflict, "one or more selected seats are unavailable")
-			return
-		}
-		seatEventID, err := uuid.Parse(dbEventID)
-		if err != nil || seatEventID != eventID {
-			writeError(w, http.StatusBadRequest, "selected seats must belong to the chosen event")
-			return
-		}
-		if status == string(model.SeatStatusBooked) && expires.Valid && !expires.Time.After(now) {
-			status = string(model.SeatStatusFree)
-		}
-		if status != string(model.SeatStatusFree) || price <= 0 {
-			writeError(w, http.StatusConflict, "one or more selected seats are unavailable")
-			return
-		}
-		seats = append(seats, model.Seat{
-			ID: model.SeatID(seatID), EventID: model.EventID(eventID), Row: row,
-			Number: strconv.Itoa(number), Price: model.Money(price), Status: model.SeatStatusFree,
-		})
-	}
-	booking, err := model.NewBooking(model.UserID(userID), model.EventID(eventID), seats, now)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "could not create booking")
-		return
-	}
-	bookingID := uuid.UUID(booking.ID)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO orders (id, buyer_id, event_id, status, total, hold_expires_at) VALUES ($1, $2, $3, $4, $5, $6)`,
-		bookingID, userID, eventID, string(booking.Status), int64(booking.TotalPrice), booking.ExpiresAt); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not save booking")
-		return
-	}
-	for _, seatID := range seatIDs {
-		if _, err := tx.ExecContext(ctx, `UPDATE event_seats SET status = 'booked', expires_at = $2, reserved_order_id = $3 WHERE id = $1`, seatID, booking.ExpiresAt, bookingID); err != nil {
-			writeError(w, http.StatusInternalServerError, "could not reserve seats")
-			return
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO order_items (order_id, seat_id) VALUES ($1, $2)`, bookingID, seatID); err != nil {
-			writeError(w, http.StatusInternalServerError, "could not save booking seats")
-			return
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not save booking")
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"id": bookingID.String(), "event_id": eventID.String(), "total": int64(booking.TotalPrice),
-		"status": string(booking.Status), "expires_at": booking.ExpiresAt,
-	})
+	writeJSON(w, 201, bookingDTO(b))
 }
-
-func (s *Server) expireBookings(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+func (s *Server) listBookings(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, 401, "login required")
+		return
 	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `
-		SELECT id, buyer_id, total
-		FROM orders
-		WHERE status = 'pending' AND hold_expires_at <= now()
-		ORDER BY hold_expires_at
-		FOR UPDATE SKIP LOCKED`)
-	if err != nil {
-		return err
+	bs, e := s.uc.Queries.List(r.Context(), u)
+	if e != nil {
+		respondError(w, e)
+		return
 	}
-	type expiredOrder struct {
-		id      uuid.UUID
-		buyerID uuid.UUID
-		total   int64
+	events, e := s.uc.Queries.EventsList(r.Context())
+	if e != nil {
+		respondError(w, e)
+		return
 	}
-	var expired []expiredOrder
-	for rows.Next() {
-		var order expiredOrder
-		if err := rows.Scan(&order.id, &order.buyerID, &order.total); err != nil {
-			_ = rows.Close()
-			return err
+	titles := map[model.EventID]string{}
+	for _, ev := range events {
+		titles[ev.ID] = ev.Title
+	}
+	out := make([]bookingView, 0, len(bs))
+	for _, b := range bs {
+		v := bookingDTO(b)
+		if title := titles[b.EventID]; title != "" {
+			v.EventTitle = title
 		}
-		expired = append(expired, order)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	for _, order := range expired {
-		if _, err := tx.ExecContext(ctx, `UPDATE orders SET status = 'failed' WHERE id = $1 AND status = 'pending'`, order.id); err != nil {
-			return err
+		ts, e := s.uc.Queries.Tickets(r.Context(), u, uuid.UUID(b.ID))
+		if e != nil {
+			respondError(w, e)
+			return
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE event_seats SET status = 'free', expires_at = NULL, reserved_order_id = NULL WHERE reserved_order_id = $1 AND status = 'booked'`, order.id); err != nil {
-			return err
+		for _, t := range ts {
+			if t.Status == model.TicketStatusValid {
+				v.Tickets = append(v.Tickets, t.Code)
+			}
 		}
-		payload, err := json.Marshal(map[string]any{"booking_id": order.id.String(), "buyer_id": order.buyerID.String(), "amount": order.total})
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO outbox (message_id, message_type, payload) VALUES ($1, 'booking.expired', $2::jsonb)`, uuid.New(), string(payload)); err != nil {
-			return err
-		}
+		out = append(out, v)
 	}
-	return tx.Commit()
+	writeJSON(w, 200, out)
+}
+func (s *Server) getBooking(w http.ResponseWriter, r *http.Request) {
+	u, id, ok := authIDs(s, w, r)
+	if !ok {
+		return
+	}
+	b, e := s.uc.Queries.Owned(r.Context(), u, id)
+	if e != nil {
+		respondError(w, e)
+		return
+	}
+	writeJSON(w, 200, bookingDTO(b))
+}
+func (s *Server) tickets(w http.ResponseWriter, r *http.Request) {
+	u, id, ok := authIDs(s, w, r)
+	if !ok {
+		return
+	}
+	ts, e := s.uc.Queries.Tickets(r.Context(), u, id)
+	if e != nil {
+		respondError(w, e)
+		return
+	}
+	out := make([]map[string]any, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, map[string]any{"id": uuid.UUID(t.ID).String(), "code": t.Code, "seat_id": uuid.UUID(t.SeatID).String(), "status": t.Status})
+	}
+	writeJSON(w, 200, out)
+}
+func (s *Server) cancelBooking(w http.ResponseWriter, r *http.Request) {
+	u, id, ok := authIDs(s, w, r)
+	if !ok {
+		return
+	}
+	b, e := s.uc.Cancel.Execute(r.Context(), booking.CancelInput{UserID: model.UserID(u), BookingID: model.BookingID(id)})
+	if e != nil {
+		respondError(w, e)
+		return
+	}
+	writeJSON(w, 200, bookingDTO(b))
+}
+func (s *Server) refundBooking(w http.ResponseWriter, r *http.Request) {
+	u, id, ok := authIDs(s, w, r)
+	if !ok {
+		return
+	}
+	b, e := s.uc.Refund.Execute(r.Context(), booking.RefundInput{UserID: model.UserID(u), BookingID: model.BookingID(id)})
+	if e != nil {
+		respondError(w, e)
+		return
+	}
+	writeJSON(w, 202, bookingDTO(b))
+}
+func (s *Server) promoBooking(w http.ResponseWriter, r *http.Request) {
+	u, id, ok := authIDs(s, w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Code string `json:"code"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	b, e := s.uc.Promo.Execute(r.Context(), booking.ApplyPromoCodeInput{UserID: model.UserID(u), BookingID: model.BookingID(id), PromoCode: in.Code})
+	if e != nil {
+		respondError(w, e)
+		return
+	}
+	writeJSON(w, 200, bookingDTO(b))
 }

@@ -1,0 +1,7 @@
+.git
+**/__pycache__
+**/.venv
+**/bin
+**/coverage.out
+.env
+*.zip

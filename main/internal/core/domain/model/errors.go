@@ -1,4 +1,4 @@
-package domainModel
+package model
 
 import "errors"
 

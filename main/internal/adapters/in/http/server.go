@@ -1,302 +1,224 @@
 package httpadapter
 
 import (
-	"crypto/rand"
-	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/google/uuid"
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/application/usecases/booking"
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/application/usecases/event"
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/application/usecases/integration"
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
-	"time"
-
-	"github.com/google/uuid"
 )
 
 type Config struct {
-	GatewayURL       string
-	PublicGatewayURL string
-	PublicAppURL     string
-	WebhookURL       string
-	WebhookSecret    string
-	DemoAuthEnabled  bool
+	PublicGatewayURL, PublicAppURL, WebhookSecret string
+	DemoAuthEnabled, TrustUserHeader              bool
 }
-
+type Dependencies struct {
+	Create      *booking.CreateUseCase
+	Pay         *booking.PayUseCase
+	Cancel      *booking.CancelUseCase
+	Refund      *booking.RefundUseCase
+	Promo       *booking.ApplyPromoCodeUseCase
+	EventCreate *event.CreateUseCase
+	EventCancel *event.CancelUseCase
+	Queries     *integration.Queries
+	Payments    *integration.Payments
+	Auth        *integration.Auth
+	Health      ports.Health
+}
 type Server struct {
-	db       *sql.DB
-	cfg      Config
-	client   *http.Client
-	sessions map[string]string
-	sessionM sync.RWMutex
+	uc  *Dependencies
+	cfg Config
 }
 
-func NewServer(db *sql.DB, cfg Config) *Server {
-	return &Server{
-		db: db, cfg: cfg,
-		client:   &http.Client{Timeout: 8 * time.Second},
-		sessions: make(map[string]string),
-	}
-}
-
+func NewServer(uc *Dependencies, cfg Config) *Server { return &Server{uc, cfg} }
 func (s *Server) Routes() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /", s.index)
-	mux.HandleFunc("GET /health", s.health)
-	mux.HandleFunc("GET /api/events", s.events)
-	mux.HandleFunc("GET /api/session", s.session)
-	mux.HandleFunc("GET /api/bookings", s.listBookings)
-	mux.HandleFunc("POST /api/bookings", s.createBooking)
-	mux.HandleFunc("POST /api/bookings/{id}/payment", s.createPayment)
-	mux.HandleFunc("POST /webhook", s.webhook)
+	m := http.NewServeMux()
+	m.HandleFunc("GET /", s.index)
+	m.HandleFunc("GET /health", s.health)
+	m.HandleFunc("GET /api/events", s.events)
+	m.HandleFunc("POST /api/events", s.createEvent)
+	m.HandleFunc("POST /api/events/{id}/cancel", s.cancelEvent)
+	m.HandleFunc("GET /api/events/{id}/seats", s.eventSeats)
+	m.HandleFunc("GET /api/session", s.session)
+	m.HandleFunc("GET /api/bookings", s.listBookings)
+	m.HandleFunc("POST /api/bookings", s.createBooking)
+	m.HandleFunc("GET /api/bookings/{id}", s.getBooking)
+	m.HandleFunc("POST /api/bookings/{id}/payment", s.createPayment)
+	m.HandleFunc("GET /api/bookings/{id}/payment", s.paymentStatus)
+	m.HandleFunc("GET /api/bookings/{id}/tickets", s.tickets)
+	m.HandleFunc("POST /api/bookings/{id}/cancel", s.cancelBooking)
+	m.HandleFunc("POST /api/bookings/{id}/refund", s.refundBooking)
+	m.HandleFunc("POST /api/bookings/{id}/promo", s.promoBooking)
+	m.HandleFunc("POST /webhook", s.webhook)
 	if s.cfg.DemoAuthEnabled {
-		mux.HandleFunc("POST /auth/demo-login", s.demoLogin)
-		mux.HandleFunc("POST /auth/logout", s.logout)
+		m.HandleFunc("POST /auth/demo-login", s.demoLogin)
+		m.HandleFunc("POST /auth/logout", s.logout)
 	}
-	return securityHeaders(mux)
+	return securityHeaders(m)
 }
-
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'")
+		if r.Method != "GET" && r.URL.Path != "/webhook" {
+			if origin := r.Header.Get("Origin"); origin != "" {
+				u, e := url.Parse(origin)
+				if e != nil || u.Host != r.Host {
+					writeError(w, 403, "cross-origin request rejected")
+					return
+				}
+			}
+		}
 		next.ServeHTTP(w, r)
 	})
 }
-
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	if err := s.db.PingContext(r.Context()); err != nil {
-		writeError(w, http.StatusServiceUnavailable, "database unavailable")
+	if e := s.uc.Health.Check(r.Context()); e != nil {
+		writeError(w, 503, "database unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
-
-func (s *Server) demoLogin(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		UserID string `json:"user_id"`
-	}
-	if !decodeJSON(w, r, &input) {
-		return
-	}
-	userID, err := uuid.Parse(input.UserID)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid user_id")
-		return
-	}
-	var role string
-	if err := s.db.QueryRowContext(r.Context(), `SELECT role FROM users WHERE id = $1`, userID).Scan(&role); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			writeError(w, http.StatusUnauthorized, "unknown demo user")
-		} else {
-			writeError(w, http.StatusInternalServerError, "could not load user")
-		}
-		return
-	}
-	if role != "buyer" {
-		writeError(w, http.StatusForbidden, "buyer account required")
-		return
-	}
-	token, err := randomToken(32)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not create session")
-		return
-	}
-	s.sessionM.Lock()
-	s.sessions[token] = userID.String()
-	s.sessionM.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: "ticketing_session", Value: token, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 60 * 60})
-	writeJSON(w, http.StatusOK, map[string]string{"user_id": userID.String()})
-}
-
-func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie("ticketing_session"); err == nil {
-		s.sessionM.Lock()
-		delete(s.sessions, c.Value)
-		s.sessionM.Unlock()
-	}
-	http.SetCookie(w, &http.Cookie{Name: "ticketing_session", Value: "", Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: -1})
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) currentUser(r *http.Request) (uuid.UUID, bool) {
-	c, err := r.Cookie("ticketing_session")
-	if err != nil {
-		return uuid.Nil, false
-	}
-	s.sessionM.RLock()
-	id := s.sessions[c.Value]
-	s.sessionM.RUnlock()
-	userID, err := uuid.Parse(id)
-	return userID, err == nil
-}
-
-func randomToken(size int) (string, error) {
-	data := make([]byte, size)
-	if _, err := rand.Read(data); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(data), nil
-}
-
-func (s *Server) session(w http.ResponseWriter, r *http.Request) {
-	if userID, ok := s.currentUser(r); ok {
-		writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "user_id": userID.String()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
-}
-
-func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
-		return false
-	}
-	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "request must contain one JSON object")
-		return false
-	}
-	return true
-}
-
-func writeJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
-}
-
-func writeError(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, map[string]string{"error": message})
-}
-
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if s.cfg.DemoAuthEnabled {
-		_, _ = io.WriteString(w, appHTML)
-		return
-	}
-	_, _ = io.WriteString(w, "<!doctype html><html lang=ru><meta charset=utf-8><title>Ticketing</title><p>Ticketing API is running. Demo login is disabled.</p></html>")
+	_, _ = io.WriteString(w, appHTML)
 }
-
-func (s *Server) events(w http.ResponseWriter, r *http.Request) {
-	if err := s.expireBookings(r.Context()); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not refresh expired bookings")
+func (s *Server) currentUser(r *http.Request) (uuid.UUID, bool) {
+	if s.cfg.TrustUserHeader {
+		if raw := r.Header.Get("X-User-Id"); raw != "" {
+			id, e := uuid.Parse(raw)
+			return id, e == nil && id != uuid.Nil
+		}
+	}
+	if s.uc == nil || s.uc.Auth == nil {
+		return uuid.Nil, false
+	}
+	c, e := r.Cookie("ticketing_session")
+	if e != nil {
+		return uuid.Nil, false
+	}
+	id, e := s.uc.Auth.Current(r.Context(), c.Value)
+	return id, e == nil
+}
+func (s *Server) session(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.currentUser(r)
+	writeJSON(w, 200, map[string]any{"authenticated": ok, "user_id": id.String()})
+}
+func (s *Server) demoLogin(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		UserID uuid.UUID `json:"user_id"`
+	}
+	if !decodeJSON(w, r, &in) {
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `
-		SELECT e.id::text, e.title, e.starts_at,
-		       COALESCE(json_agg(json_build_object('id', s.id::text, 'row', s.row_label, 'number', s.seat_number, 'price', s.price))
-		         FILTER (WHERE s.id IS NOT NULL), '[]'::json) AS seats
-		FROM events e
-	LEFT JOIN event_seats s ON s.event_id = e.id AND (s.status = 'free' OR (s.status = 'booked' AND s.expires_at <= now()))
-		WHERE e.status = 'planned' AND e.starts_at > now()
-		GROUP BY e.id
-		ORDER BY e.starts_at
-		LIMIT 100`)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not load events")
+	token, e := s.uc.Auth.Login(r.Context(), in.UserID)
+	if e != nil {
+		respondError(w, e)
 		return
 	}
-	defer rows.Close()
-	type eventView struct {
-		ID       string          `json:"id"`
-		Title    string          `json:"title"`
-		StartsAt time.Time       `json:"starts_at"`
-		Seats    json.RawMessage `json:"seats"`
-	}
-	out := make([]eventView, 0)
-	for rows.Next() {
-		var e eventView
-		if err := rows.Scan(&e.ID, &e.Title, &e.StartsAt, &e.Seats); err != nil {
-			writeError(w, http.StatusInternalServerError, "could not read events")
+	http.SetCookie(w, &http.Cookie{Name: "ticketing_session", Value: token, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, MaxAge: 43200})
+	writeJSON(w, 200, map[string]string{"user_id": in.UserID.String()})
+}
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if c, e := r.Cookie("ticketing_session"); e == nil {
+		if e = s.uc.Auth.Logout(r.Context(), c.Value); e != nil {
+			respondError(w, e)
 			return
 		}
-		out = append(out, e)
 	}
-	if err := rows.Err(); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read events")
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
+	http.SetCookie(w, &http.Cookie{Name: "ticketing_session", Value: "", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	w.WriteHeader(204)
 }
-
-func (s *Server) listBookings(w http.ResponseWriter, r *http.Request) {
-	userID, ok := s.currentUser(r)
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if e := d.Decode(dst); e != nil {
+		writeError(w, 400, "invalid JSON body")
+		return false
+	}
+	if e := d.Decode(new(any)); !errors.Is(e, io.EOF) {
+		writeError(w, 400, "expected one JSON object")
+		return false
+	}
+	return true
+}
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+func respondError(w http.ResponseWriter, e error) {
+	status := 409
+	switch {
+	case errors.Is(e, model.ErrNotFound):
+		status = 404
+	case errors.Is(e, model.ErrForbidden):
+		status = 403
+	case errors.Is(e, ports.ErrPaymentMismatch), errors.Is(e, model.ErrInvalidValue):
+		status = 400
+	default:
+		if !isDomainError(e) {
+			status = 500
+			log.Printf("HTTP application error: %v", e)
+		}
+	}
+	if status == 500 {
+		writeError(w, status, "internal server error")
+	} else {
+		writeError(w, status, e.Error())
+	}
+}
+func isDomainError(e error) bool {
+	for _, target := range []error{ports.ErrConflict, model.ErrBookingExpired, model.ErrBookingPay, model.ErrBookingCancel, model.ErrBookingApplyPromo, model.ErrBookingCannotBeCreated, model.ErrBookingNotRefundable, model.ErrTicketCannotBeRefund, model.ErrBookingAlreadyPaid, model.ErrEventAlreadyStarted, booking.ErrActiveBookingsLimitExceeded, booking.ErrEventNotAvailable} {
+		if errors.Is(e, target) {
+			return true
+		}
+	}
+	return false
+}
+func authIDs(s *Server, w http.ResponseWriter, r *http.Request) (uuid.UUID, uuid.UUID, bool) {
+	u, ok := s.currentUser(r)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "login required")
-		return
+		writeError(w, 401, "login required")
+		return uuid.Nil, uuid.Nil, false
 	}
-	if err := s.expireBookings(r.Context()); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not refresh expired bookings")
-		return
+	id, e := uuid.Parse(r.PathValue("id"))
+	if e != nil {
+		writeError(w, 400, "invalid booking ID")
+		return uuid.Nil, uuid.Nil, false
 	}
-	rows, err := s.db.QueryContext(r.Context(), `
-		SELECT o.id::text, o.event_id::text, e.title, o.status, o.total,
-		       o.hold_expires_at, o.created_at,
-		       COALESCE(json_agg(t.code) FILTER (WHERE t.code IS NOT NULL), '[]'::json)
-		FROM orders o JOIN events e ON e.id = o.event_id
-		LEFT JOIN order_items oi ON oi.order_id = o.id
-		LEFT JOIN tickets t ON t.order_item_id = oi.id
-		WHERE o.buyer_id = $1
-		GROUP BY o.id, e.title
-		ORDER BY o.created_at DESC
-		LIMIT 100`, userID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not load bookings")
-		return
-	}
-	defer rows.Close()
-	type bookingView struct {
-		ID         string          `json:"id"`
-		EventID    string          `json:"event_id"`
-		EventTitle string          `json:"event_title"`
-		Status     string          `json:"status"`
-		Total      int64           `json:"total"`
-		ExpiresAt  time.Time       `json:"expires_at"`
-		CreatedAt  time.Time       `json:"created_at"`
-		Tickets    json.RawMessage `json:"tickets"`
-	}
-	result := make([]bookingView, 0)
-	for rows.Next() {
-		var b bookingView
-		if err := rows.Scan(&b.ID, &b.EventID, &b.EventTitle, &b.Status, &b.Total, &b.ExpiresAt, &b.CreatedAt, &b.Tickets); err != nil {
-			writeError(w, http.StatusInternalServerError, "could not read bookings")
-			return
-		}
-		result = append(result, b)
-	}
-	if err := rows.Err(); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read bookings")
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
+	return u, id, true
 }
-
-func canonicalGatewayURL(rawURL, publicURL string) (string, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || u == nil || !strings.HasPrefix(u.Path, "/checkout/") || u.RawQuery != "" || u.Fragment != "" {
+func canonicalGatewayURL(raw, public string) (string, error) {
+	u, e := url.Parse(raw)
+	if e != nil || u == nil || !strings.HasPrefix(u.Path, "/checkout/") || u.RawQuery != "" || u.Fragment != "" {
 		return "", errors.New("unexpected checkout URL")
 	}
-	path := strings.TrimPrefix(u.Path, "/checkout/")
-	if _, err := uuid.Parse(path); err != nil {
-		return "", errors.New("invalid gateway payment ID")
+	id, e := uuid.Parse(strings.TrimPrefix(u.Path, "/checkout/"))
+	if e != nil {
+		return "", e
 	}
-	base, err := url.Parse(strings.TrimRight(publicURL, "/"))
-	if err != nil || base.Scheme == "" || base.Host == "" {
-		return "", errors.New("invalid public gateway URL")
+	b, e := url.Parse(public)
+	if e != nil || b.Host == "" {
+		return "", errors.New("invalid public URL")
 	}
-	base.Path = "/checkout/" + path
-	base.RawQuery = ""
-	base.Fragment = ""
-	return base.String(), nil
+	b.Path = "/checkout/" + id.String()
+	return b.String(), nil
 }

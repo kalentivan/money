@@ -83,3 +83,8 @@ mem.prof
 block.prof
 mutex.prof
 trace.out
+# Python gateway and local build artifacts
+__pycache__/
+*.pyc
+.pytest_cache/
+go-demo/go-demo

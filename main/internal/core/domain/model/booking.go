@@ -1,22 +1,35 @@
-package domainModel
+package model
 
 import (
 	"errors"
+	"fmt"
 	"github.com/google/uuid"
 	"time"
 )
 
 var (
-	ErrSeatUnenabled       = errors.New("место недоступно для брони")
-	ErrSeatWrongEvent      = errors.New("место принадлежит другому мероприятию")
-	ErrInvalidSeatPrice    = errors.New("некорректная цена места")
-	ErrInvalidBookingState = errors.New("некорректное состояние брони")
-	ErrBookingExpired      = errors.New("срок бронирования истёк")
-	ErrEmptySeats          = errors.New("список мест пуст")
-	ErrDuplicateSeat       = errors.New("повторяющееся место в наборе брони")
-	ErrPromoNotValid       = errors.New("промокод не валиден")
-	ErrPromoAlreadyApplied = errors.New("промокод уже применён")
-	ErrPromoNotApplicable  = errors.New("промокод не может быть применён")
+	ErrBookingCannotBeCreated = errors.New("ошибка при оформлении бронировании")
+	ErrBookingApplyPromo      = errors.New("ошибка при использовании промо кода")
+	ErrBookingPay             = errors.New("ошибка при оплате брони")
+	ErrBookingExpired         = errors.New("срок бронирования истёк")
+	ErrBookingCancel          = errors.New("ошибка при отмене брони")
+
+	// ErrBookingAlreadyPaid — подтверждение оплаты пришло повторно.
+	// Ошибка терминальная: сообщение можно подтверждать (ack) без повторной выдачи билетов.
+	ErrBookingAlreadyPaid = errors.New("бронь уже оплачена")
+	// ErrBookingNotPayable — бронь в статусе, в котором оплату нельзя применить
+	// (например, отменена или уже помечена как failed).
+	ErrBookingNotPayable = errors.New("бронь нельзя оплатить в текущем статусе")
+
+	// ErrBookingNotRefundable — бронь в статусе, в котором возврат невозможен
+	// (не оплачена или отменена до оплаты).
+	ErrBookingNotRefundable = errors.New("бронь нельзя вернуть в текущем статусе")
+	// ErrBookingRefundAlreadyConfirmed — шлюз повторно прислал подтверждение возврата.
+	// Ошибка терминальная: сообщение можно подтверждать (ack) без повторного возврата.
+	ErrBookingRefundAlreadyConfirmed = errors.New("возврат денег уже подтверждён")
+	// ErrRefundAmountMismatch — сумма из события шлюза не совпадает с суммой брони.
+	// Ошибка терминальная: состояние требует ручного разбора.
+	ErrRefundAmountMismatch = errors.New("сумма возврата не совпадает с суммой брони")
 )
 
 type BookingID uuid.UUID
@@ -28,6 +41,7 @@ const (
 	BookingStatusPaid      BookingStatus = "paid"      // Бронь успешно оплачена
 	BookingStatusCancelled BookingStatus = "cancelled" // Бронь отменена пользователем до оплаты
 	BookingStatusFailed    BookingStatus = "failed"    // Оплата не прошла или бронь истекла в момент оплаты
+	BookingStatusRefunded  BookingStatus = "refunded"  // Бронь отменена после оплаты, деньги возвращены
 )
 
 const DefaultBookingDuration = 10 * time.Minute
@@ -37,6 +51,9 @@ const (
 	MinPromoDiscountPercent = 5
 	MaxPromoDiscountPercent = 15
 )
+
+// значение для промо кода в случае отказа
+const PromoCodeDenied = "DENIED"
 
 type Booking struct {
 	ID              BookingID
@@ -72,7 +89,7 @@ func NewBookingID() BookingID {
 // При любом нарушении возвращается ошибка, бронь не создаётся.
 func NewBooking(userID UserID, eventID EventID, seats []Seat, now time.Time) (*Booking, error) {
 	if len(seats) == 0 {
-		return nil, ErrEmptySeats
+		return nil, fmt.Errorf("%w: не определены места", ErrBookingCannotBeCreated)
 	}
 
 	seen := make(map[SeatID]struct{}, len(seats)) // во избежание дублирования мест
@@ -81,22 +98,22 @@ func NewBooking(userID UserID, eventID EventID, seats []Seat, now time.Time) (*B
 
 	for i, s := range seats {
 		if _, ok := seen[s.ID]; ok {
-			return nil, ErrDuplicateSeat
+			return nil, fmt.Errorf("%w: места повторяются", ErrBookingCannotBeCreated)
 		}
 		seen[s.ID] = struct{}{}
 
 		if s.Status != SeatStatusFree {
-			return nil, ErrSeatUnenabled
+			return nil, fmt.Errorf("%w: место уже занято", ErrBookingCannotBeCreated)
 		}
 
 		// Сверяем мероприятие
 		if s.EventID != eventID {
-			return nil, ErrSeatWrongEvent
+			return nil, fmt.Errorf("%w: место не относится к мероприятию", ErrBookingCannotBeCreated)
 		}
 
 		// Проверяем положительность цены
 		if s.Price <= 0 {
-			return nil, ErrInvalidSeatPrice
+			return nil, fmt.Errorf("%w: для места указана отрицательная цена", ErrBookingCannotBeCreated)
 		}
 
 		total += s.Price
@@ -136,22 +153,23 @@ type RandomGenerator interface {
 func (b *Booking) ApplyPromoCode(code string, random RandomGenerator) error {
 	// проверяем, что промокод не пустой
 	if code == "" {
-		return ErrPromoNotValid
+		return fmt.Errorf("%w: пустой промо код", ErrBookingApplyPromo)
 	}
 	// Проверяем, что промокод ещё не применён
 	if b.PromoCode != "" {
-		return ErrPromoAlreadyApplied
+		return fmt.Errorf("%w: для этой брони промо код уже был применён", ErrBookingApplyPromo)
 	}
 
 	// Промокод можно применить только к активной брони
 	if b.Status != BookingStatusPending {
-		return ErrInvalidBookingState
+		return fmt.Errorf("%w: промо код можно применить только пока бронь активна", ErrBookingApplyPromo)
 	}
 
 	// Случайное определение возможности применения промокода
 	// 50% шанс, что промокод будет применён
 	if random.Float64() >= 0.5 {
-		return ErrPromoNotApplicable
+		b.PromoCode = PromoCodeDenied
+		return fmt.Errorf("%w: в промо коде отказано", ErrBookingApplyPromo)
 	}
 
 	// Генерируем случайный процент скидки
@@ -174,7 +192,7 @@ func (b *Booking) ApplyPromoCode(code string, random RandomGenerator) error {
 // Граничный сюжет: момент ExpiresAt уже считается истёкшим, оплата в этот момент возвращает ошибку.
 func (b *Booking) Pay(now time.Time) error {
 	if b.Status != BookingStatusPending {
-		return ErrInvalidBookingState
+		return fmt.Errorf("%w: бронь не активна", ErrBookingPay)
 	}
 	if !now.Before(b.ExpiresAt) {
 		return ErrBookingExpired
@@ -186,10 +204,33 @@ func (b *Booking) Pay(now time.Time) error {
 // Cancel отменяет неоплаченную бронь
 func (b *Booking) Cancel() error {
 	if b.Status != BookingStatusPending {
-		return ErrInvalidBookingState
+		return fmt.Errorf("%w: бронь не активна", ErrBookingCancel)
 	}
 	b.Status = BookingStatusCancelled
 	return nil
+}
+
+// ConfirmRefund фиксирует подтверждение возврата денег платёжным шлюзом.
+//
+// Изменять статус брони, билетов и освобождать места можно только после ответа
+// шлюза, поэтому сценарий запроса возврата эту функцию не вызывает.
+//
+// Допустимые исходные статусы:
+//   - paid — возврат по инициативе клиента;
+//   - failed — оплата пришла после истечения холда.
+//
+// Повторное подтверждение возвращает ErrBookingRefundAlreadyConfirmed,
+// не меняя состояние брони.
+func (b *Booking) ConfirmRefund() error {
+	switch b.Status {
+	case BookingStatusRefunded:
+		return fmt.Errorf("%w: повторное подтверждение возврата", ErrBookingRefundAlreadyConfirmed)
+	case BookingStatusPaid, BookingStatusFailed:
+		b.Status = BookingStatusRefunded
+		return nil
+	default:
+		return fmt.Errorf("%w: статус %s", ErrBookingNotRefundable, b.Status)
+	}
 }
 
 // MarkAsFailed переводит заказ в статус неудачного (например, при истечении холда во время оплаты)

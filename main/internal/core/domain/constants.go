@@ -11,4 +11,7 @@ const (
 
 	// DefaultSeatsPerRow — количество мест в ряду по умолчанию
 	DefaultSeatsPerRow = 10
+
+	// MinOrganizationTime - запас времени для организации мероприятия
+	MinOrganizationTime = time.Hour
 )

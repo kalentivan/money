@@ -1,28 +1,4 @@
 services:
-  payment-mock:
-    build:
-      context: https://github.com/ashfromsky/acquiremock.git#26f47bc68f7b6079fe424c21982533f018320c4c
-    command:
-      - python
-      - -c
-      - |
-        import app.security.crypto as crypto
-        crypto.generate_secure_otp = lambda length=4: "1234"
-        import uvicorn
-        uvicorn.run("app.main:app", host="0.0.0.0", port=8000, workers=1)
-    environment:
-      DATABASE_URL: postgresql+asyncpg://acquiremock:acquiremock@db:5432/acquiremock_db
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-local-demo-only-signature-secret-change-me}
-      BASE_URL: ${BASE_URL:-http://localhost:8000}
-      CURRENCY_CODE: RUB
-      CURRENCY_SYMBOL: "₽"
-    ports:
-      - "8000:8000"
-    depends_on:
-      db:
-        condition: service_healthy
-    restart: unless-stopped
-
   ticketing-db:
     image: postgres:17-alpine
     environment:
@@ -30,65 +6,104 @@ services:
       POSTGRES_PASSWORD: ${TICKETING_DB_PASSWORD:-local-ticketing-only}
       POSTGRES_DB: main
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U money -d main"]
+      test: [CMD-SHELL, pg_isready -U money -d main]
       interval: 5s
       timeout: 3s
       retries: 20
     volumes:
       - ticketing_data:/var/lib/postgresql/data
-      - ./migrations/db:/docker-entrypoint-initdb.d:ro
-    restart: unless-stopped
-
-  ticketing-main:
-    build: ./main
-    environment:
-      ADDR: ":8080"
-      DATABASE_URL: postgres://money:${TICKETING_DB_PASSWORD:-local-ticketing-only}@ticketing-db:5432/main?sslmode=disable
-      GATEWAY_URL: http://payment-mock:8000
-      PUBLIC_GATEWAY_URL: ${BASE_URL:-http://localhost:8000}
-      PUBLIC_APP_URL: ${APP_URL:-http://localhost:8080}
-      WEBHOOK_URL: http://ticketing-main:8080/webhook
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-local-demo-only-signature-secret-change-me}
-      DEMO_AUTH_ENABLED: ${DEMO_AUTH_ENABLED:-true}
-    ports:
-      - "8080:8080"
-    depends_on:
-      ticketing-db:
-        condition: service_healthy
-      payment-mock:
-        condition: service_started
     restart: unless-stopped
 
   db:
     image: postgres:15-alpine
     environment:
       POSTGRES_USER: acquiremock
-      POSTGRES_PASSWORD: acquiremock
+      POSTGRES_PASSWORD: ${GATEWAY_DB_PASSWORD:-acquiremock}
       POSTGRES_DB: acquiremock_db
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U acquiremock -d acquiremock_db"]
+      test: [CMD-SHELL, pg_isready -U acquiremock -d acquiremock_db]
       interval: 5s
       timeout: 3s
-      retries: 15
+      retries: 20
     volumes:
       - payment_data:/var/lib/postgresql/data
     restart: unless-stopped
 
-  go-demo:
-    profiles: ["standalone-demo"]
-    build: ./go-demo
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: money
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-local-rabbit-only}
+    ports:
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, ping]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - rabbit_data:/var/lib/rabbitmq
+    restart: unless-stopped
+
+  payment-mock:
+    build: ./payments/acquiremock
+    environment:
+      DATABASE_URL: postgresql+asyncpg://acquiremock:${GATEWAY_DB_PASSWORD:-acquiremock}@db:5432/acquiremock_db
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-local-demo-only-signature-secret-change-me}
+      GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN:-local-gateway-only-change-me}
+      BASE_URL: ${BASE_URL:-http://localhost:8000}
+      TICKETING_WEBHOOK_URL: http://ticketing-main:8080/webhook
+      TICKETING_APP_URL: ${APP_URL:-http://localhost:8080}
+      CURRENCY_CODE: RUB
+      CURRENCY_SYMBOL: "₽"
+      DEMO_OTP_ENABLED: ${DEMO_OTP_ENABLED:-true}
+      COOKIE_SECURE: "false"
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ticketing-main:
+    build:
+      context: .
+      dockerfile: main/Dockerfile
     environment:
       ADDR: ":8080"
+      DATABASE_URL: postgres://money:${TICKETING_DB_PASSWORD:-local-ticketing-only}@ticketing-db:5432/main?sslmode=disable
+      RABBITMQ_URL: amqp://money:${RABBITMQ_PASSWORD:-local-rabbit-only}@rabbitmq:5672/
       GATEWAY_URL: http://payment-mock:8000
       PUBLIC_GATEWAY_URL: ${BASE_URL:-http://localhost:8000}
-      WEBHOOK_URL: http://go-demo:8080/webhook
+      PUBLIC_APP_URL: ${APP_URL:-http://localhost:8080}
+      WEBHOOK_URL: http://ticketing-main:8080/webhook
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-local-demo-only-signature-secret-change-me}
+      GATEWAY_API_TOKEN: ${GATEWAY_API_TOKEN:-local-gateway-only-change-me}
+      DEMO_AUTH_ENABLED: ${DEMO_AUTH_ENABLED:-true}
+      TRUST_USER_HEADER: ${TRUST_USER_HEADER:-true}
     ports:
-      - "8081:8080"
+      - "8080:8080"
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:8080/health]
+      interval: 5s
+      timeout: 3s
+      retries: 30
     depends_on:
-      - payment-mock
+      ticketing-db:
+        condition: service_healthy
+      payment-mock:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    stop_grace_period: 45s
     restart: unless-stopped
 
 volumes:
-  payment_data:
   ticketing_data:
+  payment_data:
+  rabbit_data:

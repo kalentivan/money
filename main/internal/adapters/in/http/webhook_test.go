@@ -83,3 +83,24 @@ func TestWebhookRejectsMissingSignatureBeforeDatabaseAccess(t *testing.T) {
 		t.Fatalf("webhook got %d, want %d", response.Code, http.StatusForbidden)
 	}
 }
+
+func TestBookingRejectsClientAmount(t *testing.T) {
+	server := NewServer(nil, Config{TrustUserHeader: true})
+	req := httptest.NewRequest(http.MethodPost, "/api/bookings", strings.NewReader(`{"event_id":"40000000-0000-4000-8000-000000000001","seat_ids":[],"amount":1}`))
+	req.Header.Set("X-User-Id", "20000000-0000-4000-8000-000000000001")
+	res := httptest.NewRecorder()
+	server.Routes().ServeHTTP(res, req)
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("client supplied price accepted: %d", res.Code)
+	}
+}
+func TestInvalidUserHeaderCannotAuthenticate(t *testing.T) {
+	server := NewServer(nil, Config{TrustUserHeader: true})
+	req := httptest.NewRequest(http.MethodGet, "/api/bookings", nil)
+	req.Header.Set("X-User-Id", "invalid")
+	res := httptest.NewRecorder()
+	server.Routes().ServeHTTP(res, req)
+	if res.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d", res.Code)
+	}
+}
