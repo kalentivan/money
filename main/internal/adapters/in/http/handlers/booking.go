@@ -98,7 +98,9 @@ func (h *Bookings) List(w http.ResponseWriter, r *http.Request) {
 	}
 	result := make([]dto.BookingResponse, 0, len(items))
 	for _, item := range items {
-		result = append(result, dto.BookingFromModel(item))
+		entry := dto.BookingFromModel(item)
+		entry.RefundSimulated = h.RefundSimulated
+		result = append(result, entry)
 	}
 	response.JSON(w, http.StatusOK, result)
 }
@@ -200,12 +202,13 @@ func (h *Bookings) Cancel(w http.ResponseWriter, r *http.Request) {
 // Refund godoc
 //
 //	@Summary	Запросить возврат билетов
-//	@Description	Пишет booking.refund.request в outbox; статусы меняются после ответа шлюза
+//	@Description	Пишет заявку в outbox или подтверждает симуляцию возврата при тестовом AcquireMock
 //	@Tags		bookings
 //	@Produce	json
 //	@Security	UserId
 //	@Param		X-User-Id	header	string			true	"ID клиента"
 //	@Param		booking_id	path	string			true	"ID брони"
+//	@Success	200		{object}	dto.BookingResponse
 //	@Success	202		{object}	dto.BookingResponse
 //	@Failure	400		{object}	dto.Problem
 //	@Failure	401		{object}	dto.Problem
@@ -235,7 +238,13 @@ func (h *Bookings) Refund(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response.JSON(w, http.StatusAccepted, dto.BookingFromModel(result))
+	reply := dto.BookingFromModel(result)
+	reply.RefundSimulated = h.RefundSimulated
+	if h.RefundSimulated {
+		response.JSON(w, http.StatusOK, reply)
+		return
+	}
+	response.JSON(w, http.StatusAccepted, reply)
 }
 
 // Promo godoc

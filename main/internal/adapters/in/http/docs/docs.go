@@ -402,7 +402,7 @@ const docTemplate = `{
                         "UserId": []
                     }
                 ],
-                "description": "Пишет booking.refund.request в outbox; статусы меняются после ответа шлюза",
+                "description": "Пишет заявку в outbox или подтверждает симуляцию возврата при тестовом AcquireMock",
                 "produces": [
                     "application/json"
                 ],
@@ -427,6 +427,12 @@ const docTemplate = `{
                     }
                 ],
                 "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.BookingResponse"
+                        }
+                    },
                     "202": {
                         "description": "Accepted",
                         "schema": {
@@ -862,6 +868,9 @@ const docTemplate = `{
                 "promo_code": {
                     "type": "string",
                     "example": "SUMMER10"
+                },
+                "refund_simulated": {
+                    "type": "boolean"
                 },
                 "seats": {
                     "type": "array",

@@ -63,7 +63,8 @@ type Events struct {
 
 // Bookings объединяет хендлеры сценариев бронирования.
 type Bookings struct {
-	Checkout interface {
+	RefundSimulated bool
+	Checkout        interface {
 		CreateInvoice(context.Context, model.BookingID, time.Time) (ports.Invoice, error)
 	}
 	Account interface {

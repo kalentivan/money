@@ -28,6 +28,8 @@ definitions:
       promo_code:
         example: SUMMER10
         type: string
+      refund_simulated:
+        type: boolean
       seats:
         items:
           $ref: '#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.SeatResponse'
@@ -500,8 +502,8 @@ paths:
       - bookings
   /bookings/{booking_id}/refund:
     post:
-      description: Пишет booking.refund.request в outbox; статусы меняются после ответа
-        шлюза
+      description: Пишет заявку в outbox или подтверждает симуляцию возврата при тестовом
+        AcquireMock
       parameters:
       - description: ID клиента
         in: header
@@ -516,6 +518,10 @@ paths:
       produces:
       - application/json
       responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.BookingResponse'
         "202":
           description: Accepted
           schema:

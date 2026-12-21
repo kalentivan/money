@@ -36,8 +36,11 @@ export default function MyBookingsPage() {
     try { await cancelBooking(id); } catch { /* handled by store */ }
   };
 
-  const handleRefund = async (id: string) => {
-    if (!confirm('Вернуть билет? Деньги будут возвращены.')) return;
+  const handleRefund = async (id: string, simulated: boolean) => {
+    const prompt = simulated
+      ? 'Вернуть билет в тестовом режиме? Места освободятся, списание в шлюзе не изменится.'
+      : 'Вернуть билет? Деньги будут возвращены после подтверждения.';
+    if (!confirm(prompt)) return;
     try { await refundBooking(id); } catch { /* handled by store */ }
   };
 
@@ -114,9 +117,12 @@ export default function MyBookingsPage() {
                     </button>
                   </div>
                 )}
+                {b.status === 'refunded' && b.refund_simulated && (
+                  <p className="mt-4 text-sm text-gray-600">Тестовый возврат. Сумма в AcquireMock не менялась.</p>
+                )}
                 {b.status === 'paid' && (
                   <div className="mt-4 pt-4 border-t border-gray-200 flex gap-2">
-                    <button onClick={() => handleRefund(b.id)} className="btn-danger text-sm">
+                    <button onClick={() => handleRefund(b.id, b.refund_simulated === true)} disabled={loading} className="btn-danger text-sm">
                       Вернуть билет
                     </button>
                   </div>

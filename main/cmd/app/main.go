@@ -128,6 +128,7 @@ func newHTTPServer(
 	eventRepo := eventrepo.New(pool, provider)
 	bookingRepo := bookingrepo.New(pool, provider)
 	userRepo := userrepo.New(pool, provider)
+	refunder := booking.NewRefundUseCase(bookingRepo, userRepo, eventRepo)
 
 	deps := inhttp.Dependencies{
 		Events: &handlers.Events{
@@ -141,7 +142,7 @@ func newHTTPServer(
 			Creator:      booking.NewCreateUseCase(bookingRepo, eventRepo, userRepo),
 			Payer:        booking.NewPayUseCase(bookingRepo, userRepo),
 			Canceller:    booking.NewCancelUseCase(bookingRepo, userRepo),
-			Refunder:     booking.NewRefundUseCase(bookingRepo, userRepo, eventRepo),
+			Refunder:     refunder,
 			PromoApplier: booking.NewApplyPromoCodeUseCase(bookingRepo, userRepo, random.Source{}),
 			Account:      booking.NewAccount(bookingRepo, userRepo),
 		},
@@ -155,11 +156,14 @@ func newHTTPServer(
 		if err != nil {
 			return nil, fmt.Errorf("acquiremock: %w", err)
 		}
-		invoices, err := payment.NewService(bookingRepo, &postgres.InvoiceRepository{DB: pool}, gateway, cfg.Payment.Currency)
+		invoiceRepo := &postgres.InvoiceRepository{DB: pool}
+		invoices, err := payment.NewService(bookingRepo, invoiceRepo, gateway, cfg.Payment.Currency)
 		if err != nil {
 			return nil, err
 		}
 		deps.Bookings.Checkout = invoices
+		deps.Bookings.RefundSimulated = true
+		deps.Bookings.Refunder = booking.NewSimulatedRefund(refunder, invoiceRepo, booking.NewConfirmRefundUseCase(bookingRepo))
 		deps.PaymentWebhook = inhttp.NewPaymentWebhook(gateway.ReadPaidWebhook, invoices, booking.NewConfirmPaymentUseCase(bookingRepo))
 	}
 

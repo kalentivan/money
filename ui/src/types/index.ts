@@ -60,6 +60,7 @@ export type BookingStatus = 'pending' | 'paid' | 'cancelled' | 'failed' | 'refun
 
 export interface Booking {
   checkout_url?: string;
+  refund_simulated?: boolean;
   id: string;
   user_id: string;
   event_id: string;

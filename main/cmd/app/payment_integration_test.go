@@ -118,7 +118,27 @@ func TestCheckoutViaHTTP(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &orders))
 	require.Len(t, orders, 1)
 	require.Equal(t, "paid", orders[0].Status)
-	var tickets int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM tickets`).Scan(&tickets))
-	require.Equal(t, 1, tickets)
+	require.True(t, orders[0].RefundSimulated)
+	refundPath := "/api/v1/bookings/" + booked.ID + "/refund"
+	w = request(http.MethodPost, refundPath, otherID, "")
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	w = request(http.MethodPost, refundPath, userID, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var refunded dto.BookingResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &refunded))
+	require.Equal(t, "refunded", refunded.Status)
+	require.True(t, refunded.RefundSimulated)
+	w = request(http.MethodPost, refundPath, userID, "")
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	var refunds, requests int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE message_type='booking.refund.confirmed'`).Scan(&refunds))
+	require.Equal(t, 1, refunds)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE message_type='booking.refund.request'`).Scan(&requests))
+	require.Zero(t, requests)
+	var status string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM tickets`).Scan(&status))
+	require.Equal(t, "refunded", status)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM event_seats WHERE id=$1`, seatID).Scan(&status))
+	require.Equal(t, "free", status)
+	require.EqualValues(t, 1, calls.Load())
 }
