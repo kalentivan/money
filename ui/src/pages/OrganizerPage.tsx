@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import Page from '../components/Page';
 import { useAuthStore } from '../stores/authStore';
 
@@ -79,9 +80,12 @@ export default function OrganizerPage() {
       title="Панель организатора"
       subtitle={user?.name || ''}
       action={
-        <button onClick={exportCSV} className="btn-primary text-sm">
-          📥 Экспорт CSV
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <Link to="/organizer/create" className="btn-primary text-sm">Создать мероприятие</Link>
+          <button onClick={exportCSV} className="btn-secondary text-sm">
+            📥 Экспорт CSV
+          </button>
+        </div>
       }
     >
       {/* Summary */}
