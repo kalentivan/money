@@ -5,6 +5,7 @@ go 1.27.1
 require (
 	github.com/exaring/otelpgx v0.14.0
 	github.com/go-chi/chi/v5 v5.5.0
+	github.com/go-resty/resty/v2 v2.16.5
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/pashagolub/pgxmock/v5 v5.2.0
 	github.com/rabbitmq/amqp091-go v1.17.0
