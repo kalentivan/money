@@ -20,6 +20,7 @@ import (
 
 	inhttp "gitlab.nordclan/multistack-go/graduation-work-4/internal/adapters/in/http"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/adapters/in/http/handlers"
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/adapters/out/acquiremock"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/adapters/out/postgres"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/adapters/out/postgres/bookingrepo"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/adapters/out/postgres/eventrepo"
@@ -29,6 +30,7 @@ import (
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/config"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/application/usecases/booking"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/application/usecases/event"
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/application/usecases/payment"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/telemetry"
 )
 
@@ -106,7 +108,10 @@ func run(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("outbox relay: %w", err)
 	}
 
-	httpServer := newHTTPServer(cfg, pool, tracerProvider)
+	httpServer, err := newHTTPServer(cfg, pool, tracerProvider)
+	if err != nil {
+		return err
+	}
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return relay.Run(gctx) })
@@ -119,10 +124,11 @@ func newHTTPServer(
 	cfg config.Config,
 	pool *pgxpool.Pool,
 	provider trace.TracerProvider,
-) *inhttp.Server {
+) (*inhttp.Server, error) {
 	eventRepo := eventrepo.New(pool, provider)
 	bookingRepo := bookingrepo.New(pool, provider)
 	userRepo := userrepo.New(pool, provider)
+	refunder := booking.NewRefundUseCase(bookingRepo, userRepo, eventRepo)
 
 	deps := inhttp.Dependencies{
 		Events: &handlers.Events{
@@ -136,9 +142,29 @@ func newHTTPServer(
 			Creator:      booking.NewCreateUseCase(bookingRepo, eventRepo, userRepo),
 			Payer:        booking.NewPayUseCase(bookingRepo, userRepo),
 			Canceller:    booking.NewCancelUseCase(bookingRepo, userRepo),
-			Refunder:     booking.NewRefundUseCase(bookingRepo, userRepo, eventRepo),
+			Refunder:     refunder,
 			PromoApplier: booking.NewApplyPromoCodeUseCase(bookingRepo, userRepo, random.Source{}),
+			Account:      booking.NewAccount(bookingRepo, userRepo),
 		},
+	}
+
+	if cfg.Payment.BaseURL != "" {
+		gateway, err := acquiremock.New(acquiremock.Config{
+			BaseURL: cfg.Payment.BaseURL, PublicURL: cfg.Payment.PublicURL,
+			WebhookURL: cfg.Payment.WebhookURL, ReturnURL: cfg.Payment.ReturnURL,
+		}, cfg.Payment.WebhookSecret)
+		if err != nil {
+			return nil, fmt.Errorf("acquiremock: %w", err)
+		}
+		invoiceRepo := &postgres.InvoiceRepository{DB: pool}
+		invoices, err := payment.NewService(bookingRepo, invoiceRepo, gateway, cfg.Payment.Currency)
+		if err != nil {
+			return nil, err
+		}
+		deps.Bookings.Checkout = invoices
+		deps.Bookings.RefundSimulated = true
+		deps.Bookings.Refunder = booking.NewSimulatedRefund(refunder, invoiceRepo, booking.NewConfirmRefundUseCase(bookingRepo))
+		deps.PaymentWebhook = inhttp.NewPaymentWebhook(gateway.ReadPaidWebhook, invoices, booking.NewConfirmPaymentUseCase(bookingRepo))
 	}
 
 	return inhttp.New(inhttp.Config{
@@ -150,7 +176,7 @@ func newHTTPServer(
 		ShutdownTimeout:   cfg.HTTP.ShutdownTimeout,
 		DocsEnabled:       cfg.HTTP.DocsEnabled,
 		HealthCheck:       pool.Ping,
-	}, deps)
+	}, deps), nil
 }
 
 func newRabbitChannel(cfg config.RabbitMQ) (*amqp.Channel, func(), error) {

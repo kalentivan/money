@@ -7,12 +7,19 @@ import Page from '../components/Page';
 export default function MyBookingsPage() {
   const navigate = useNavigate();
   const { user } = useAuthStore();
-  const { bookings, loading, error, loadMyBookings, cancelBooking, refundBooking } = useBookingStore();
+  const { bookings, loading, error, loadMyBookings, payBooking, cancelBooking, refundBooking } = useBookingStore();
 
   useEffect(() => {
     if (!user) { navigate('/'); return; }
     loadMyBookings();
   }, [user, loadMyBookings, navigate]);
+
+  const hasPending = bookings.some((booking) => booking.status === 'pending' && new Date(booking.expires_at).getTime() > Date.now());
+  useEffect(() => {
+    if (!user || !hasPending) return;
+    const timer = window.setInterval(loadMyBookings, 3000);
+    return () => window.clearInterval(timer);
+  }, [user, hasPending, loadMyBookings]);
 
   if (loading && bookings.length === 0) {
     return (
@@ -29,8 +36,11 @@ export default function MyBookingsPage() {
     try { await cancelBooking(id); } catch { /* handled by store */ }
   };
 
-  const handleRefund = async (id: string) => {
-    if (!confirm('Вернуть билет? Деньги будут возвращены.')) return;
+  const handleRefund = async (id: string, simulated: boolean) => {
+    const prompt = simulated
+      ? 'Вернуть билет в тестовом режиме? Места освободятся, списание в шлюзе не изменится.'
+      : 'Вернуть билет? Деньги будут возвращены после подтверждения.';
+    if (!confirm(prompt)) return;
     try { await refundBooking(id); } catch { /* handled by store */ }
   };
 
@@ -99,14 +109,20 @@ export default function MyBookingsPage() {
                 {/* Actions */}
                 {b.status === 'pending' && (
                   <div className="mt-4 pt-4 border-t border-gray-200 flex gap-2">
+                    <button onClick={() => { void payBooking(b.id).catch(() => undefined); }} disabled={loading || new Date(b.expires_at).getTime() <= Date.now()} className="btn-primary text-sm">
+                      Оплатить
+                    </button>
                     <button onClick={() => handleCancel(b.id)} className="btn-secondary text-sm">
                       Отменить
                     </button>
                   </div>
                 )}
+                {b.status === 'refunded' && b.refund_simulated && (
+                  <p className="mt-4 text-sm text-gray-600">Тестовый возврат. Сумма в AcquireMock не менялась.</p>
+                )}
                 {b.status === 'paid' && (
                   <div className="mt-4 pt-4 border-t border-gray-200 flex gap-2">
-                    <button onClick={() => handleRefund(b.id)} className="btn-danger text-sm">
+                    <button onClick={() => handleRefund(b.id, b.refund_simulated === true)} disabled={loading} className="btn-danger text-sm">
                       Вернуть билет
                     </button>
                   </div>

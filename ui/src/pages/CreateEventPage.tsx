@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Page from '../components/Page';
 import { useAuthStore } from '../stores/authStore';
-import { createEvent as createEventAPI } from '../api/service';
+import { createEvent as createEventAPI, isMock } from '../api/service';
 
 export default function CreateEventPage() {
   const navigate = useNavigate();
@@ -24,11 +24,16 @@ export default function CreateEventPage() {
       setError('Только организатор может создавать мероприятия');
       return;
     }
+    const startTime = new Date(form.start_time);
+    if (Number.isNaN(startTime.getTime())) {
+      setError('Укажите дату и время начала');
+      return;
+    }
     setLoading(true);
     setError('');
     try {
-      await createEventAPI(form);
-      navigate('/organizer');
+      await createEventAPI({ ...form, start_time: startTime.toISOString() });
+      navigate(isMock() ? '/organizer' : '/');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Ошибка создания');
     } finally {

@@ -52,33 +52,8 @@ func (uc *RefundUseCase) Execute(
 ) (*model.Booking, error) {
 	now := uc.normalizeNow(in.Now)
 
-	if err := uc.authorizeClient(ctx, in.UserID); err != nil {
-		return nil, err
-	}
-
-	booking, err := uc.loadOwnedBooking(ctx, in)
+	booking, tickets, err := uc.validateRequest(ctx, in, now)
 	if err != nil {
-		return nil, err
-	}
-
-	if booking.Status != model.BookingStatusPaid {
-		return nil, fmt.Errorf("%w: статус %s", model.ErrBookingNotRefundable, booking.Status)
-	}
-
-	tickets, err := uc.loadBookingTickets(ctx, booking)
-	if err != nil {
-		return nil, err
-	}
-
-	event, err := uc.eventRepo.GetByID(ctx, booking.EventID)
-	if err != nil {
-		return nil, err
-	}
-	if event == nil {
-		return nil, model.ErrNotFound
-	}
-
-	if err := ensureTicketsRefundable(tickets, now, event.StartTime); err != nil {
 		return nil, err
 	}
 
@@ -94,6 +69,46 @@ func (uc *RefundUseCase) Execute(
 	}
 
 	return booking, nil
+}
+
+// Check validates a refund without sending an external request.
+func (uc *RefundUseCase) Check(ctx context.Context, in RefundInput) (*model.Booking, error) {
+	booking, _, err := uc.validateRequest(ctx, in, uc.normalizeNow(in.Now))
+	return booking, err
+}
+
+func (uc *RefundUseCase) validateRequest(ctx context.Context, in RefundInput, now time.Time) (*model.Booking, []*model.Ticket, error) {
+	if err := uc.authorizeClient(ctx, in.UserID); err != nil {
+		return nil, nil, err
+	}
+
+	booking, err := uc.loadOwnedBooking(ctx, in)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if booking.Status != model.BookingStatusPaid {
+		return nil, nil, fmt.Errorf("%w: статус %s", model.ErrBookingNotRefundable, booking.Status)
+	}
+
+	tickets, err := uc.loadBookingTickets(ctx, booking)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	event, err := uc.eventRepo.GetByID(ctx, booking.EventID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if event == nil {
+		return nil, nil, model.ErrNotFound
+	}
+
+	if err := ensureTicketsRefundable(tickets, now, event.StartTime); err != nil {
+		return nil, nil, err
+	}
+
+	return booking, tickets, nil
 }
 
 func (uc *RefundUseCase) normalizeNow(now time.Time) time.Time {

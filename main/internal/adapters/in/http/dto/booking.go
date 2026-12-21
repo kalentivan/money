@@ -15,6 +15,8 @@ type ApplyPromoRequest struct {
 
 // BookingResponse — представление брони её владельцу.
 type BookingResponse struct {
+	RefundSimulated bool           `json:"refund_simulated,omitempty"`
+	CheckoutURL     string         `json:"checkout_url,omitempty"`
 	ID              string         `json:"id" example:"7b1c2d3e-4f5a-4b6c-8d9e-0a1b2c3d4e5f"`
 	UserID          string         `json:"user_id" example:"1f2e3d4c-5b6a-4789-8abc-0123456789ab"`
 	EventID         string         `json:"event_id" example:"3f8a1c2e-5b64-4d9a-9f0e-2a7c1d3e4f56"`

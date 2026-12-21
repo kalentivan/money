@@ -19,11 +19,12 @@ import (
 
 // Ошибки транспортного уровня адаптера.
 var (
-	ErrUnauthorized     = errors.New("отсутствует или некорректный X-User-Id")
-	ErrBadRequest       = errors.New("некорректный запрос")
-	ErrRouteNotFound    = errors.New("маршрут не найден")
-	ErrMethodNotAllowed = errors.New("метод не поддерживается")
-	ErrNotReady         = errors.New("сервис не готов")
+	ErrPaymentUnavailable = errors.New("платёжный шлюз временно недоступен")
+	ErrUnauthorized       = errors.New("отсутствует или некорректный X-User-Id")
+	ErrBadRequest         = errors.New("некорректный запрос")
+	ErrRouteNotFound      = errors.New("маршрут не найден")
+	ErrMethodNotAllowed   = errors.New("метод не поддерживается")
+	ErrNotReady           = errors.New("сервис не готов")
 )
 
 // Status возвращает HTTP-статус и безопасное описание ошибки.
@@ -39,6 +40,8 @@ func Status(err error) (int, string) {
 		return http.StatusNotFound, "route not found"
 	case errors.Is(err, ErrMethodNotAllowed):
 		return http.StatusMethodNotAllowed, "method not allowed"
+	case errors.Is(err, ErrPaymentUnavailable):
+		return http.StatusServiceUnavailable, "payment checkout unavailable"
 	case errors.Is(err, ErrNotReady):
 		return http.StatusServiceUnavailable, "service is not ready"
 	case errors.Is(err, model.ErrForbidden):

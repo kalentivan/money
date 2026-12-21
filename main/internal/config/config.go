@@ -59,8 +59,13 @@ type Tracing struct {
 	Insecure    bool
 }
 
+type Payment struct {
+	BaseURL, PublicURL, WebhookURL, ReturnURL, WebhookSecret, Currency string
+}
+
 // Config — полная конфигурация сервиса.
 type Config struct {
+	Payment  Payment
 	Postgres Postgres
 	RabbitMQ RabbitMQ
 	Relay    Relay
@@ -124,7 +129,13 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
-	cfg := Config{Postgres: pg, RabbitMQ: rmq, Relay: relay, HTTP: httpCfg, Tracing: tracing}
+	cfg := Config{Postgres: pg, RabbitMQ: rmq, Relay: relay, HTTP: httpCfg, Tracing: tracing,
+		Payment: Payment{
+			BaseURL: os.Getenv("MAIN_PAYMENT_BASE_URL"), PublicURL: os.Getenv("MAIN_PAYMENT_PUBLIC_URL"),
+			WebhookURL: os.Getenv("MAIN_PAYMENT_WEBHOOK_URL"), ReturnURL: os.Getenv("MAIN_PAYMENT_RETURN_URL"),
+			WebhookSecret: os.Getenv("MAIN_PAYMENT_WEBHOOK_SECRET"), Currency: envOr("MAIN_PAYMENT_CURRENCY", "RUB"),
+		},
+	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}

@@ -7,8 +7,9 @@ import {
   refundBooking as fetchRefundBooking,
   applyPromo as fetchApplyPromo,
   getTicketsByBooking,
+  listBookings,
+  isMock,
 } from '../api/service';
-import { useAuthStore } from './authStore';
 
 type State = {
   bookings: Booking[];
@@ -30,6 +31,12 @@ type Actions = {
   refreshBookings: () => Promise<void>;
 };
 
+function upsertBooking(bookings: Booking[], booking: Booking): Booking[] {
+  return bookings.some((item) => item.id === booking.id)
+    ? bookings.map((item) => item.id === booking.id ? booking : item)
+    : [booking, ...bookings];
+}
+
 export const useBookingStore = create<State & Actions>((set, get) => ({
   bookings: [],
   selectedBooking: null,
@@ -38,12 +45,13 @@ export const useBookingStore = create<State & Actions>((set, get) => ({
   error: null,
 
   loadMyBookings: async () => {
+    if (get().loading) return;
     set({ loading: true, error: null });
-    // In mock, we filter by current user
-    const { MOCK_BOOKINGS } = await import('../data/mockData');
-    const userId = useAuthStore.getState().user?.id || '';
-    const myBookings = MOCK_BOOKINGS.filter((b) => b.user_id === userId);
-    set({ bookings: myBookings, loading: false });
+    try {
+      set({ bookings: await listBookings(), loading: false });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : 'Ошибка загрузки заказов', loading: false });
+    }
   },
 
   selectBooking: (bookingId: string) => {
@@ -59,10 +67,7 @@ export const useBookingStore = create<State & Actions>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const booking = await fetchCreateBooking({ event_id: eventId, seat_ids: seatIds });
-      // Refresh bookings
-      const { MOCK_BOOKINGS } = await import('../data/mockData');
-      const userId = useAuthStore.getState().user?.id || '';
-      set({ bookings: MOCK_BOOKINGS.filter((b) => b.user_id === userId), loading: false });
+      set({ bookings: upsertBooking(get().bookings, booking), loading: false });
       return booking;
     } catch (err: unknown) {
       set({ error: err instanceof Error ? err.message : 'Ошибка создания брони', loading: false });
@@ -74,9 +79,9 @@ export const useBookingStore = create<State & Actions>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const booking = await fetchPayBooking(bookingId);
-      const { MOCK_BOOKINGS } = await import('../data/mockData');
-      const userId = useAuthStore.getState().user?.id || '';
-      set({ bookings: MOCK_BOOKINGS.filter((b) => b.user_id === userId), loading: false });
+      if (!isMock() && !booking.checkout_url) throw new Error('Ссылка на оплату недоступна. Проверьте конфигурацию шлюза.');
+      if (booking.checkout_url) window.location.assign(booking.checkout_url);
+      set({ bookings: upsertBooking(get().bookings, booking), loading: false });
       return booking;
     } catch (err: unknown) {
       set({ error: err instanceof Error ? err.message : 'Ошибка оплаты', loading: false });
@@ -88,9 +93,7 @@ export const useBookingStore = create<State & Actions>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const booking = await fetchCancelBooking(bookingId);
-      const { MOCK_BOOKINGS } = await import('../data/mockData');
-      const userId = useAuthStore.getState().user?.id || '';
-      set({ bookings: MOCK_BOOKINGS.filter((b) => b.user_id === userId), loading: false });
+      set({ bookings: upsertBooking(get().bookings, booking), loading: false });
       return booking;
     } catch (err: unknown) {
       set({ error: err instanceof Error ? err.message : 'Ошибка отмены', loading: false });
@@ -102,9 +105,7 @@ export const useBookingStore = create<State & Actions>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const booking = await fetchRefundBooking(bookingId);
-      const { MOCK_BOOKINGS } = await import('../data/mockData');
-      const userId = useAuthStore.getState().user?.id || '';
-      set({ bookings: MOCK_BOOKINGS.filter((b) => b.user_id === userId), loading: false });
+      set({ bookings: upsertBooking(get().bookings, booking), loading: false });
       return booking;
     } catch (err: unknown) {
       set({ error: err instanceof Error ? err.message : 'Ошибка возврата', loading: false });
@@ -116,9 +117,7 @@ export const useBookingStore = create<State & Actions>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const booking = await fetchApplyPromo(bookingId, { promo_code: code });
-      const { MOCK_BOOKINGS } = await import('../data/mockData');
-      const userId = useAuthStore.getState().user?.id || '';
-      set({ bookings: MOCK_BOOKINGS.filter((b) => b.user_id === userId), loading: false });
+      set({ bookings: upsertBooking(get().bookings, booking), loading: false });
       return booking;
     } catch (err: unknown) {
       set({ error: err instanceof Error ? err.message : 'Ошибка промокода', loading: false });

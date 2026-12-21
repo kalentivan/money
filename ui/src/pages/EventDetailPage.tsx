@@ -14,7 +14,7 @@ export default function EventDetailPage() {
   const [selectedSeats, setSelectedSeats] = useState<string[]>([]);
   const [showBooking, setShowBooking] = useState(false);
 
-  useEffect(() => { loadEvent(eventId); }, [eventId, loadEvent]);
+  useEffect(() => { if (eventId) void loadEvent(eventId); }, [eventId, loadEvent, user]);
 
   if (loading && !event) {
     return (
@@ -55,13 +55,10 @@ export default function EventDetailPage() {
     );
   };
 
-  const handleBook = () => {
-    if (!user) {
-      alert('Выберите пользователя для входа');
-      return;
-    }
-    setShowBooking(true);
-  };
+  const canBook = user?.role === 'client';
+  const selectedTotal = event.seats
+    .filter((seat) => selectedSeats.includes(seat.id))
+    .reduce((sum, seat) => sum + seat.price, 0);
 
   return (
     <Page title={event.title}>
@@ -94,6 +91,9 @@ export default function EventDetailPage() {
       {event.status === 'planned' && (
         <div className="card">
           <h3 className="text-lg font-semibold text-gray-900 mb-4">Схема зала</h3>
+          {!canBook && (
+            <p className="text-sm text-gray-600 mb-4">Чтобы забронировать места, войдите как покупатель.</p>
+          )}
           <SeatMap
             seats={event.seats}
             selectedSeats={selectedSeats}
@@ -108,13 +108,15 @@ export default function EventDetailPage() {
                   </span>
                   <span className="ml-4 text-sm text-gray-600">
                     Итого: <strong className="text-lg text-gray-900">
-                      {event.seats.filter((s) => selectedSeats.includes(s.id)).reduce((sum, s) => sum + s.price, 0).toLocaleString('ru-RU')} ₽
+                      {selectedTotal.toLocaleString('ru-RU')} ₽
                     </strong>
                   </span>
                 </div>
-                <button onClick={handleBook} className="btn-primary">
-                  Забронировать
-                </button>
+                {canBook && (
+                  <button onClick={() => setShowBooking(true)} className="btn-primary">
+                    Забронировать
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -122,10 +124,11 @@ export default function EventDetailPage() {
       )}
 
       {/* Booking drawer */}
-      {showBooking && (
+      {showBooking && canBook && (
         <BookingDrawer
           eventId={event.id}
           seatIds={selectedSeats}
+          estimatedTotal={selectedTotal}
           onClose={() => { setShowBooking(false); setSelectedSeats([]); }}
         />
       )}

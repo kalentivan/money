@@ -1,0 +1,32 @@
+name: ticketing-acquiremock
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: acquiremock
+      POSTGRES_USER: acquiremock
+      POSTGRES_PASSWORD: local-dev-only
+    volumes:
+      - acquiremock_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, acquiremock, -d, acquiremock]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  acquiremock:
+    build:
+      context: https://github.com/ashfromsky/acquiremock.git#26f47bc68f7b6079fe424c21982533f018320c4c
+    command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, '8000', --workers, '1']
+    environment:
+      DATABASE_URL: postgresql+asyncpg://acquiremock:local-dev-only@db/acquiremock
+      BASE_URL: http://localhost:${ACQUIREMOCK_PORT:-8000}
+      WEBHOOK_SECRET: ${MAIN_PAYMENT_WEBHOOK_SECRET:?Set MAIN_PAYMENT_WEBHOOK_SECRET in your environment}
+      CURRENCY_CODE: RUB
+      CURRENCY_SYMBOL: '₽'
+    ports:
+      - '127.0.0.1:${ACQUIREMOCK_PORT:-8000}:8000'
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  acquiremock_data:

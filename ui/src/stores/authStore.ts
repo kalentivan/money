@@ -12,11 +12,12 @@ type Actions = {
 };
 
 export const useAuthStore = create<State & Actions>((set) => ({
-  user: null,
+  user: getUsers().find((user) => user.id === localStorage.getItem('userId')) ?? null,
 
   login: (userId: string) => {
     const users = getUsers();
-    const user = users.find((u) => u.id === userId) || null;
+    const user = users.find((u) => u.id === userId);
+    if (!user) return;
     localStorage.setItem('userId', userId);
     set({ user });
   },
