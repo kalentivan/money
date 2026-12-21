@@ -25,11 +25,7 @@ const userId = () => localStorage.getItem('userId') || '';
 
 // === Real API (when backend is running) ===
 
-let useMock = true;
-
-export function setUseMock(value: boolean) {
-  useMock = value;
-}
+const useMock = import.meta.env.VITE_USE_REAL_API !== 'true';
 
 export function isMock(): boolean {
   return useMock;
@@ -39,11 +35,7 @@ export function isMock(): boolean {
 
 export async function getAfisha(limit = 20, offset = 0): Promise<AfishaResponse> {
   if (!useMock) {
-    try {
-      return await realApi.getAfisha(limit, offset);
-    } catch {
-      // Fall back to mock
-    }
+    return await realApi.getAfisha(limit, offset);
   }
   await delay();
   const allEvents = MOCK_EVENTS;
@@ -64,11 +56,7 @@ export async function getAfisha(limit = 20, offset = 0): Promise<AfishaResponse>
 
 export async function getEvent(eventId: string): Promise<Event> {
   if (!useMock) {
-    try {
-      return await realApi.getEvent(eventId);
-    } catch {
-      // Fall back to mock
-    }
+    return await realApi.getEvent(eventId);
   }
   await delay();
   const event = MOCK_EVENTS.find((e) => e.id === eventId);
@@ -242,7 +230,18 @@ export async function applyPromo(bookingId: string, req: ApplyPromoRequest): Pro
 
 // === User ===
 
+export async function listBookings(): Promise<Booking[]> {
+  if (!useMock) return realApi.listBookings();
+  return MOCK_BOOKINGS.filter((booking) => booking.user_id === userId());
+}
+
 export function getUsers(): User[] {
+  if (!useMock) {
+    const users: User[] = [];
+    if (import.meta.env.VITE_CLIENT_ID) users.push({ id: import.meta.env.VITE_CLIENT_ID, name: 'Покупатель', role: 'client' });
+    if (import.meta.env.VITE_OWNER_ID) users.push({ id: import.meta.env.VITE_OWNER_ID, name: 'Организатор', role: 'owner' });
+    return users;
+  }
   return USERS;
 }
 

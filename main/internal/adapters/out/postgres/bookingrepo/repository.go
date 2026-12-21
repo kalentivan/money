@@ -8,6 +8,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -166,8 +167,12 @@ func (r *Repository) UpdateWithOutbox(ctx context.Context, booking *domainModel.
 	}
 	defer pg.TxRollback(ctx, tx)
 
-	if _, err = lockOrder(ctx, tx, booking.ID); err != nil {
+	locked, err := lockOrder(ctx, tx, booking.ID)
+	if err != nil {
 		return err
+	}
+	if locked.Status != booking.Status {
+		return domainModel.ErrBookingNotPayable
 	}
 
 	total, err := pg.MoneyToInt32(booking.TotalPrice)
@@ -188,6 +193,10 @@ func (r *Repository) UpdateWithOutbox(ctx context.Context, booking *domainModel.
 		booking.DiscountPercent,
 	)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.ConstraintName == "invoiced_order_total" {
+			return domainModel.ErrBookingNotPayable
+		}
 		return fmt.Errorf("обновление брони %s: %w", uuid.UUID(booking.ID), err)
 	}
 	if tag.RowsAffected() == 0 {

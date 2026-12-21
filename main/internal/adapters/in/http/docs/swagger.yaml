@@ -8,6 +8,8 @@ definitions:
     type: object
   gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.BookingResponse:
     properties:
+      checkout_url:
+        type: string
       created_at:
         example: "2027-05-31T19:00:00Z"
         type: string
@@ -250,6 +252,29 @@ info:
   version: "1.0"
 paths:
   /bookings:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.BookingResponse'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.Problem'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.Problem'
+      security:
+      - UserId: []
+      summary: Брони текущего покупателя
+      tags:
+      - bookings
     post:
       consumes:
       - application/json
@@ -358,8 +383,8 @@ paths:
       - bookings
   /bookings/{booking_id}/pay:
     post:
-      description: Пишет booking.pay.request в outbox; финальный статус приходит из
-        платёжного сервиса
+      description: Пишет booking.pay.request в outbox и возвращает checkout_url при
+        подключённом AcquireMock
       parameters:
       - description: ID клиента
         in: header
@@ -400,6 +425,10 @@ paths:
             $ref: '#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.Problem'
         "500":
           description: Internal Server Error
+          schema:
+            $ref: '#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.Problem'
+        "503":
+          description: Service Unavailable
           schema:
             $ref: '#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.Problem'
       security:

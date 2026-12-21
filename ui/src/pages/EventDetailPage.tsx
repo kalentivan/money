@@ -14,7 +14,7 @@ export default function EventDetailPage() {
   const [selectedSeats, setSelectedSeats] = useState<string[]>([]);
   const [showBooking, setShowBooking] = useState(false);
 
-  useEffect(() => { loadEvent(eventId); }, [eventId, loadEvent]);
+  useEffect(() => { if (eventId) void loadEvent(eventId); }, [eventId, loadEvent, user]);
 
   if (loading && !event) {
     return (

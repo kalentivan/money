@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Event, EventAfishaItem, AfishaResponse } from '../types';
+import type { Event, EventAfishaItem } from '../types';
 import { getAfisha as fetchAfisha, getEvent as fetchEvent } from '../api/service';
 
 type State = {

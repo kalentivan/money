@@ -59,6 +59,7 @@ export interface EventIDResponse {
 export type BookingStatus = 'pending' | 'paid' | 'cancelled' | 'failed' | 'refunded';
 
 export interface Booking {
+  checkout_url?: string;
   id: string;
   user_id: string;
   event_id: string;

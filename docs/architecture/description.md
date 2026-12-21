@@ -31,4 +31,10 @@ internal/adapters (адаптеры - конкртеные имплемента�
 - `/healthz` и `/readyz` не требуют `X-User-Id`; readiness проверяет соединение с PostgreSQL.
 
 ### Payments
+
+- `main` проверяет владельца брони и сохраняет запрос оплаты через существующий Outbox. При включённом AcquireMock `POST /api/v1/bookings/{booking_id}/pay` также возвращает `checkout_url`.
+- Основная PostgreSQL хранит один резерв счёта на бронь. После подтверждённого сбоя до отправки резерв освобождается. При неизвестном результате повтор POST к провайдеру требует сверки.
+- Подписанный callback поступает на `/webhook/acquiremock`. После сверки счёта существующий `ConfirmPaymentUseCase` атомарно обновляет бронь, билеты, Inbox и Outbox.
+- В режиме API фронт открывает checkout и после возврата читает статус через `GET /api/v1/bookings`. [Локальный запуск](../../ui/README.md).
+
 ### Notifications

@@ -1,8 +1,13 @@
 package handlers
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
+
+	chimw "github.com/go-chi/chi/v5/middleware"
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
 
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/adapters/in/http/dto"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/adapters/in/http/mapper"
@@ -70,10 +75,38 @@ func (h *Bookings) Create(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, http.StatusCreated, dto.BookingFromModel(result))
 }
 
+// List godoc
+//
+// @Summary Брони текущего покупателя
+// @Tags bookings
+// @Produce json
+// @Security UserId
+// @Success 200 {array} dto.BookingResponse
+// @Failure 401 {object} dto.Problem
+// @Failure 403 {object} dto.Problem
+// @Router /bookings [get]
+func (h *Bookings) List(w http.ResponseWriter, r *http.Request) {
+	uid, err := userID(r)
+	if err != nil {
+		mapper.WriteError(w, r, err)
+		return
+	}
+	items, err := h.Account.List(r.Context(), model.UserID(uid))
+	if err != nil {
+		mapper.WriteError(w, r, err)
+		return
+	}
+	result := make([]dto.BookingResponse, 0, len(items))
+	for _, item := range items {
+		result = append(result, dto.BookingFromModel(item))
+	}
+	response.JSON(w, http.StatusOK, result)
+}
+
 // Pay godoc
 //
 //	@Summary	Инициировать оплату брони
-//	@Description	Пишет booking.pay.request в outbox; финальный статус приходит из платёжного сервиса
+//	@Description	Пишет booking.pay.request в outbox и возвращает checkout_url при подключённом AcquireMock
 //	@Tags		bookings
 //	@Produce	json
 //	@Security	UserId
@@ -86,6 +119,7 @@ func (h *Bookings) Create(w http.ResponseWriter, r *http.Request) {
 //	@Failure	404		{object}	dto.Problem
 //	@Failure	409		{object}	dto.Problem
 //	@Failure	500		{object}	dto.Problem
+//	@Failure	503		{object}	dto.Problem
 //	@Router		/bookings/{booking_id}/pay [post]
 func (h *Bookings) Pay(w http.ResponseWriter, r *http.Request) {
 	uid, err := userID(r)
@@ -108,7 +142,18 @@ func (h *Bookings) Pay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response.JSON(w, http.StatusAccepted, dto.BookingFromModel(result))
+	reply := dto.BookingFromModel(result)
+	if h.Checkout != nil {
+		ctx := ports.WithPaymentCorrelationID(r.Context(), chimw.GetReqID(r.Context()))
+		invoice, err := h.Checkout.CreateInvoice(ctx, result.ID, time.Now())
+		if err != nil {
+			slog.WarnContext(ctx, "create payment checkout", "booking_id", bookingUUID, "error", err)
+			mapper.WriteError(w, r, mapper.ErrPaymentUnavailable)
+			return
+		}
+		reply.CheckoutURL = invoice.PageURL
+	}
+	response.JSON(w, http.StatusAccepted, reply)
 }
 
 // Cancel godoc

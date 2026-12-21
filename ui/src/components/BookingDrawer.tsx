@@ -29,7 +29,7 @@ export default function BookingDrawer({ eventId, seatIds, onClose }: BookingDraw
     if (!booking) return;
     setPromoError('');
     try {
-      const b = await applyPromo(booking.id, { promo_code: promoCode });
+      const b = await applyPromo(booking.id, promoCode);
       setBooking(b);
     } catch (err: unknown) {
       setPromoError(err instanceof Error ? err.message : 'Ошибка промокода');
@@ -41,6 +41,7 @@ export default function BookingDrawer({ eventId, seatIds, onClose }: BookingDraw
     try {
       const b = await payBooking(booking.id);
       setBooking(b);
+      if (b.status !== 'paid') return;
       setStep('paid');
       setTimeout(onClose, 2000);
     } catch {

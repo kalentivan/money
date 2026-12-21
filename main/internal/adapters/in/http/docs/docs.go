@@ -16,6 +16,43 @@ const docTemplate = `{
     "basePath": "{{.BasePath}}",
     "paths": {
         "/bookings": {
+            "get": {
+                "security": [
+                    {
+                        "UserId": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "bookings"
+                ],
+                "summary": "Брони текущего покупателя",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.BookingResponse"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.Problem"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.Problem"
+                        }
+                    }
+                }
+            },
             "post": {
                 "security": [
                     {
@@ -187,7 +224,7 @@ const docTemplate = `{
                         "UserId": []
                     }
                 ],
-                "description": "Пишет booking.pay.request в outbox; финальный статус приходит из платёжного сервиса",
+                "description": "Пишет booking.pay.request в outbox и возвращает checkout_url при подключённом AcquireMock",
                 "produces": [
                     "application/json"
                 ],
@@ -250,6 +287,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.Problem"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "$ref": "#/definitions/gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.Problem"
                         }
@@ -793,6 +836,9 @@ const docTemplate = `{
         "gitlab_nordclan_multistack-go_graduation-work-4_internal_adapters_in_http_dto.BookingResponse": {
             "type": "object",
             "properties": {
+                "checkout_url": {
+                    "type": "string"
+                },
                 "created_at": {
                     "type": "string",
                     "example": "2027-05-31T19:00:00Z"

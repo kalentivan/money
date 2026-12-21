@@ -18,8 +18,9 @@ import (
 
 // Dependencies содержит usecases, доступные HTTP-адаптеру.
 type Dependencies struct {
-	Events   *handlers.Events
-	Bookings *handlers.Bookings
+	PaymentWebhook http.Handler
+	Events         *handlers.Events
+	Bookings       *handlers.Bookings
 }
 
 // NewRouter собирает chi-роутер с health-check и API v1.
@@ -43,6 +44,10 @@ func NewRouter(cfg Config, deps Dependencies) http.Handler {
 	})
 	router.Get("/readyz", readiness(cfg))
 
+	if deps.PaymentWebhook != nil {
+		router.Post("/webhook/acquiremock", deps.PaymentWebhook.ServeHTTP)
+	}
+
 	router.Route("/api/v1", func(r chi.Router) {
 		if cfg.DocsEnabled {
 			r.Get("/docs/swagger.json", func(w http.ResponseWriter, _ *http.Request) {
@@ -64,6 +69,9 @@ func NewRouter(cfg Config, deps Dependencies) http.Handler {
 			r.Post("/events/{event_id}/cancel", deps.Events.Cancel)
 			r.Get("/owner/events/{event_id}", deps.Events.Owner)
 
+			if deps.Bookings.Account != nil {
+				r.Get("/bookings", deps.Bookings.List)
+			}
 			r.Post("/bookings", deps.Bookings.Create)
 			r.Post("/bookings/{booking_id}/pay", deps.Bookings.Pay)
 			r.Post("/bookings/{booking_id}/cancel", deps.Bookings.Cancel)

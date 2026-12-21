@@ -4,10 +4,12 @@ package handlers
 
 import (
 	"context"
+	"time"
 
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/application/usecases/booking"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/application/usecases/event"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
+	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
 )
 
 type EventCreator interface {
@@ -61,6 +63,12 @@ type Events struct {
 
 // Bookings объединяет хендлеры сценариев бронирования.
 type Bookings struct {
+	Checkout interface {
+		CreateInvoice(context.Context, model.BookingID, time.Time) (ports.Invoice, error)
+	}
+	Account interface {
+		List(context.Context, model.UserID) ([]*model.Booking, error)
+	}
 	Creator      BookingCreator
 	Payer        BookingPayer
 	Canceller    BookingCanceller

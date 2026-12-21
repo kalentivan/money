@@ -1,15 +1,27 @@
 import { useEffect, useCallback } from 'react';
+import { isMock } from '../api/service';
+import { useAuthStore } from '../stores/authStore';
 import { useEventStore } from '../stores/eventStore';
 import EventCard from '../components/EventCard';
 import Pagination from '../components/Pagination';
 import Page from '../components/Page';
 
 export default function AfishaPage() {
-  const { events, total, limit, offset, loading, error, loadAfisha, refreshAfisha } = useEventStore();
+  const { events, total, limit, offset, loading, error, loadAfisha } = useEventStore();
 
+  const user = useAuthStore((state) => state.user);
+  const canLoad = isMock() || user !== null;
   const load = useCallback((l = limit, o = offset) => loadAfisha(l, o), [loadAfisha, limit, offset]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (canLoad) void load(); }, [canLoad, load, user]);
+
+  if (!canLoad) {
+    return (
+      <Page title="Афиша мероприятий">
+        <p className="text-gray-600">Выберите покупателя или организатора в меню входа.</p>
+      </Page>
+    );
+  }
 
   if (loading && events.length === 0) {
     return (

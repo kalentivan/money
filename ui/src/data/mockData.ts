@@ -11,7 +11,6 @@ const USERS: User[] = [
 // === Mock Events ===
 
 const now = new Date();
-const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 const nextWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 const nextMonth = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 

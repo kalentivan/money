@@ -1,7 +1,6 @@
 import axios from 'axios';
 import type {
   Event,
-  EventAfishaItem,
   AfishaResponse,
   CreateEventRequest,
   EventIDResponse,
@@ -9,7 +8,6 @@ import type {
   CreateBookingRequest,
   ApplyPromoRequest,
   ProblemDetails,
-  User,
 } from '../types';
 
 const api = axios.create({
@@ -30,7 +28,8 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.data) {
-      return Promise.reject(error.response.data as ProblemDetails);
+      const problem = error.response.data as ProblemDetails;
+      return Promise.reject(new Error(problem.detail || problem.title));
     }
     return Promise.reject(error);
   }
@@ -60,6 +59,11 @@ export async function cancelEvent(eventId: string): Promise<void> {
 }
 
 // === Bookings ===
+
+export async function listBookings(): Promise<Booking[]> {
+  const { data } = await api.get<Booking[]>('/bookings');
+  return data;
+}
 
 export async function createBooking(req: CreateBookingRequest): Promise<Booking> {
   const { data } = await api.post<Booking>('/bookings', req);
