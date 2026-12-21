@@ -3,8 +3,8 @@ package model
 import (
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
 	"time"
+	"uuid"
 )
 
 var (

@@ -1,6 +1,6 @@
 # Сервис main
 
-Основной сервис билетной платформы. Модуль `gitlab.nordclan/multistack-go/graduation-work-4`, Go 1.23.2. Все команды выполнять из каталога `main/`.
+Основной сервис билетной платформы. Модуль `gitlab.nordclan/multistack-go/graduation-work-4`, Go 1.27.1. Все команды выполнять из каталога `main/`.
 
 ## Команды
 
@@ -49,4 +49,4 @@
 2. `make test` (`go test -race -cover ./...`) — без Docker и БД.
 3. Новый usecase — значит новый table-driven тест с моками портов.
 4. Изменение транзакций/брокера — значит `go test -tags=integration ./...`.
-5. Изменение контракта API — значит тест адаптера `in/http` и обновление OpenAPI в `docs/`.
+5. Изменение контракта API — значит тест адаптера `in/http` и обновление OpenAPI в `internal/adapters/in/http/docs/` (`make swagger-gen`); общие архитектурные описания и ADR остаются в `docs/`.

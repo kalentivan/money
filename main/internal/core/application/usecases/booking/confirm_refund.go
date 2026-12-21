@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
+	"uuid"
 
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
@@ -33,23 +33,16 @@ type ConfirmRefundInput struct {
 // Только здесь меняются статусы: бронь → refunded, билеты → refunded,
 // места → free. Запрос возврата (RefundUseCase) ничего не меняет.
 //
-// Идемпотентность: повторная доставка отсекается inbox, а повторное
-// подтверждение уже возвращённой брони возвращает
-// model.ErrBookingRefundAlreadyConfirmed — consumer подтверждает (ack)
-// такое сообщение без повторного возврата.
+// Идемпотентность: идентификатор сообщения фиксируется в inbox внутри той же
+// транзакции, что и подтверждение возврата. Повторное подтверждение уже
+// возвращённой брони возвращает model.ErrBookingRefundAlreadyConfirmed —
+// consumer подтверждает (ack) такое сообщение без повторного возврата.
 type ConfirmRefundUseCase struct {
 	bookingRepo ports.BookingRepository
-	inboxRepo   ports.InboxRepository
 }
 
-func NewConfirmRefundUseCase(
-	br ports.BookingRepository,
-	ir ports.InboxRepository,
-) *ConfirmRefundUseCase {
-	return &ConfirmRefundUseCase{
-		bookingRepo: br,
-		inboxRepo:   ir,
-	}
+func NewConfirmRefundUseCase(br ports.BookingRepository) *ConfirmRefundUseCase {
+	return &ConfirmRefundUseCase{bookingRepo: br}
 }
 
 // Execute применяет возврат: бронь и билеты → refunded, места освобождаются.
@@ -59,9 +52,8 @@ func (uc *ConfirmRefundUseCase) Execute(
 ) (*model.Booking, error) {
 	refundedAt := uc.normalizeRefundedAt(in.RefundedAt)
 	msg := ports.NewInboxMessage(ports.ConsumerConfirmRefund, in.MessageID)
-
-	if err := ensureEventNotProcessed(ctx, uc.inboxRepo, msg); err != nil {
-		return nil, err
+	if !msg.IsValid() {
+		return nil, ports.ErrInvalidInboxMessage
 	}
 
 	booking, err := uc.loadBooking(ctx, in.BookingID)

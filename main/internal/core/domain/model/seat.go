@@ -1,8 +1,8 @@
 package model
 
 import (
-	"github.com/google/uuid"
 	"time"
+	"uuid"
 )
 
 type SeatID uuid.UUID

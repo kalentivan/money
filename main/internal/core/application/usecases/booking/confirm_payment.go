@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
+	"uuid"
 
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
@@ -46,25 +46,19 @@ type PayConfirmedPayload struct {
 // создание билетов и запись outbox-события выполняются одним вызовом
 // BookingRepository.SavePaymentResultWithOutbox.
 //
-// Идемпотентность: сообщение сначала проверяется по inbox, а в транзакции
-// репозитория фиксируется повторно — параллельные реплики не выдадут билеты
-// дважды. Повторное подтверждение уже оплаченной брони возвращает
-// model.ErrBookingAlreadyPaid, consumer подтверждает (ack) такое сообщение
-// без повторной выдачи билетов. Гонка двух consumer'ов дополнительно закрывается
-// блокировкой строки брони в репозитории и уникальным индексом по месту билета.
+// Идемпотентность: идентификатор сообщения фиксируется в inbox внутри той же
+// транзакции, что и сохранение результата оплаты — параллельные реплики не
+// выдадут билеты дважды. Повторное подтверждение уже оплаченной брони
+// возвращает model.ErrBookingAlreadyPaid, consumer подтверждает (ack) такое
+// сообщение без повторной выдачи билетов. Гонка двух consumer'ов дополнительно
+// закрывается блокировкой строки брони в репозитории и уникальным индексом по
+// месту билета.
 type ConfirmPaymentUseCase struct {
 	bookingRepo ports.BookingRepository
-	inboxRepo   ports.InboxRepository
 }
 
-func NewConfirmPaymentUseCase(
-	br ports.BookingRepository,
-	ir ports.InboxRepository,
-) *ConfirmPaymentUseCase {
-	return &ConfirmPaymentUseCase{
-		bookingRepo: br,
-		inboxRepo:   ir,
-	}
+func NewConfirmPaymentUseCase(br ports.BookingRepository) *ConfirmPaymentUseCase {
+	return &ConfirmPaymentUseCase{bookingRepo: br}
 }
 
 // Execute подтверждает оплату и создаёт по билету на каждое место брони.
@@ -78,9 +72,8 @@ func (uc *ConfirmPaymentUseCase) Execute(
 ) (*model.Booking, []*model.Ticket, error) {
 	now := uc.normalizeNow(in.Now)
 	msg := ports.NewInboxMessage(ports.ConsumerConfirmPayment, in.MessageID)
-
-	if err := ensureEventNotProcessed(ctx, uc.inboxRepo, msg); err != nil {
-		return nil, nil, err
+	if !msg.IsValid() {
+		return nil, nil, ports.ErrInvalidInboxMessage
 	}
 
 	booking, err := uc.bookingRepo.GetByID(ctx, in.BookingID)

@@ -37,6 +37,14 @@ type fakeEventRepo struct {
 	saved     *model.Event
 	saveErr   error
 	saveCalls int
+
+	activeEvents []*model.Event
+	activeTotal  int
+	activeErr    error
+	activeCalls  int
+	activeAfter  time.Time
+	activeLimit  int
+	activeOffset int
 }
 
 func (f *fakeEventRepo) GetByID(_ context.Context, id model.EventID) (*model.Event, error) {
@@ -45,8 +53,17 @@ func (f *fakeEventRepo) GetByID(_ context.Context, id model.EventID) (*model.Eve
 	return f.event, f.getErr
 }
 
-func (f *fakeEventRepo) GetActiveAfter(context.Context, time.Time) ([]*model.Event, error) {
-	return nil, errNotImplemented
+func (f *fakeEventRepo) GetActiveAfter(
+	_ context.Context, after time.Time, limit, offset int,
+) ([]*model.Event, int, error) {
+	f.activeCalls++
+	f.activeAfter = after
+	f.activeLimit = limit
+	f.activeOffset = offset
+	if f.activeErr != nil {
+		return nil, 0, f.activeErr
+	}
+	return f.activeEvents, f.activeTotal, nil
 }
 
 func (f *fakeEventRepo) GetByOwner(context.Context, model.UserID) ([]*model.Event, error) {

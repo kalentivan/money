@@ -89,8 +89,9 @@ type BookingRepository interface {
 // EventRepository определяет контракт для работы с мероприятиями
 type EventRepository interface {
 	GetByID(ctx context.Context, id model.EventID) (*model.Event, error)
-	// GetActiveAfter активные мероприятия для афиши
-	GetActiveAfter(ctx context.Context, t time.Time) ([]*model.Event, error) // для афиши
+	// GetActiveAfter возвращает страницу запланированных мероприятий, начинающихся после t,
+	// и общее количество мероприятий, удовлетворяющих фильтру (для афиши).
+	GetActiveAfter(ctx context.Context, t time.Time, limit, offset int) ([]*model.Event, int, error)
 	// GetByOwner мероприятия организатора (для панели организатора)
 	GetByOwner(ctx context.Context, ownerID model.UserID) ([]*model.Event, error)
 

@@ -2,14 +2,14 @@
 
 ## ER-диаграмма
 
-Источник: [`migrations/db/0001_schema.sql`](../migrations/db/0001_schema.sql).
+Источник: [`main/infra/postgres/migrations/0001_schema.up.sql`](../main/infra/postgres/migrations/0001_schema.up.sql).
 
 ```mermaid
 erDiagram
     users {
         UUID id PK
         TEXT name
-        TEXT role "buyer | organizer | controller"
+        TEXT role "client | owner | controller"
     }
 
     events {
@@ -95,7 +95,7 @@ erDiagram
 |---|---|
 | `id` | Уникальный идентификатор пользователя |
 | `name` | Имя пользователя |
-| `role` | Роль: `buyer` — покупатель, `organizer` — организатор, `controller` — контролёр |
+| `role` | Роль: `client` — покупатель, `owner` — организатор, `controller` — контролёр |
 
 ## 2. events — Мероприятия
 

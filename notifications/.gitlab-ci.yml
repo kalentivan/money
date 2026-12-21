@@ -1,0 +1,57 @@
+# Подключаем все шаблоны
+include:
+  - local: '/ci/templates/go-base.yml'
+  - local: '/ci/templates/lint.yml'
+  - local: '/ci/templates/test.yml'
+  - local: '/ci/templates/go-build.yml'
+
+# === LINT ===
+format-notifications:
+  extends: .format-job
+  before_script:
+    - cd notifications
+  rules:
+    - changes:
+        - notifications/**/*
+        - notifications/.gitlab-ci.yml
+        - .gitlab-ci.yml
+
+lint-notifications:
+  extends: .golangci-lint-job
+  before_script:
+    - cd notifications
+  rules:
+    - changes:
+        - notifications/**/*
+        - notifications/.gitlab-ci.yml
+        - .gitlab-ci.yml
+
+# === TEST ===
+test-notifications:
+  extends: .test-job
+  before_script:
+    - cd notifications
+  artifacts:
+    paths:
+      - notifications/coverage.out  # Переопределяем путь
+  rules:
+    - changes:
+        - notifications/**/*
+        - notifications/.gitlab-ci.yml
+        - .gitlab-ci.yml
+
+# === BUILD ===
+build-notifications:
+  extends: .build-job
+  variables:
+    SERVICE_NAME: notifications  # Передаем имя сервиса
+  before_script:
+    - cd notifications
+  artifacts:
+    paths:
+      - notifications/bin/notifications
+  rules:
+    - changes:
+        - notifications/**/*
+        - notifications/.gitlab-ci.yml
+        - .gitlab-ci.yml

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
+	"uuid"
 
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
@@ -101,19 +101,6 @@ func (f *confirmFakeBookingRepo) GetByEventAndStatus(context.Context, model.Even
 	return nil, errors.New("not implemented")
 }
 
-type confirmFakeInboxRepo struct {
-	processed bool
-	err       error
-	calls     int
-	gotMsg    ports.InboxMessage
-}
-
-func (f *confirmFakeInboxRepo) IsProcessed(_ context.Context, msg ports.InboxMessage) (bool, error) {
-	f.calls++
-	f.gotMsg = msg
-	return f.processed, f.err
-}
-
 func makeConfirmTestBooking(userID model.UserID, now time.Time) *model.Booking {
 	eventID := model.NewEventID()
 	return &model.Booking{
@@ -136,8 +123,7 @@ func TestConfirmBookingPayment_Execute_Success(t *testing.T) {
 	booking := makeConfirmTestBooking(model.NewUserID(), now)
 
 	repo := &confirmFakeBookingRepo{booking: booking}
-	inbox := &confirmFakeInboxRepo{}
-	uc := NewConfirmPaymentUseCase(repo, inbox)
+	uc := NewConfirmPaymentUseCase(repo)
 	msgID := uuid.New()
 
 	gotBooking, gotTickets, err := uc.Execute(context.Background(), ConfirmPaymentInput{
@@ -148,14 +134,9 @@ func TestConfirmBookingPayment_Execute_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if inbox.calls != 1 {
-		t.Fatalf("expected 1 inbox check, got %d", inbox.calls)
-	}
-	if inbox.gotMsg != ports.NewInboxMessage(ports.ConsumerConfirmPayment, msgID) {
-		t.Fatalf("unexpected inbox message: %+v", inbox.gotMsg)
-	}
-	if repo.msg != inbox.gotMsg {
-		t.Fatalf("repository must receive the same inbox message: %+v", repo.msg)
+	wantMsg := ports.NewInboxMessage(ports.ConsumerConfirmPayment, msgID)
+	if repo.msg != wantMsg {
+		t.Fatalf("repository must receive inbox message %+v, got %+v", wantMsg, repo.msg)
 	}
 	if gotBooking != booking {
 		t.Fatal("expected the same booking instance")
@@ -237,8 +218,7 @@ func TestConfirmBookingPayment_Execute_RepeatDelivery(t *testing.T) {
 	booking := makeConfirmTestBooking(model.NewUserID(), now)
 
 	repo := &confirmFakeBookingRepo{booking: booking}
-	inbox := &confirmFakeInboxRepo{}
-	uc := NewConfirmPaymentUseCase(repo, inbox)
+	uc := NewConfirmPaymentUseCase(repo)
 	msgID := uuid.New()
 
 	if _, _, err := uc.Execute(context.Background(), ConfirmPaymentInput{
@@ -271,8 +251,7 @@ func TestConfirmBookingPayment_Execute_ExpiredHoldRequestsRefund(t *testing.T) {
 	booking.ExpiresAt = now // момент ExpiresAt уже считается истёкшим
 
 	repo := &confirmFakeBookingRepo{booking: booking}
-	inbox := &confirmFakeInboxRepo{}
-	uc := NewConfirmPaymentUseCase(repo, inbox)
+	uc := NewConfirmPaymentUseCase(repo)
 
 	gotBooking, gotTickets, err := uc.Execute(context.Background(), ConfirmPaymentInput{
 		BookingID: booking.ID,
@@ -322,8 +301,7 @@ func TestConfirmBookingPayment_Execute_CancelledDuringPaymentRequestsRefund(t *t
 	booking.Status = model.BookingStatusCancelled
 
 	repo := &confirmFakeBookingRepo{booking: booking}
-	inbox := &confirmFakeInboxRepo{}
-	uc := NewConfirmPaymentUseCase(repo, inbox)
+	uc := NewConfirmPaymentUseCase(repo)
 
 	gotBooking, gotTickets, err := uc.Execute(context.Background(), ConfirmPaymentInput{
 		BookingID: booking.ID,
@@ -371,16 +349,14 @@ func TestConfirmBookingPayment_Execute_Validation(t *testing.T) {
 	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 
 	tests := []struct {
-		name           string
-		booking        *model.Booking
-		getErr         error
-		saveErr        error
-		inboxProcessed bool
-		inboxErr       error
-		emptyMessage   bool
-		wantErr        error
-		wantGetCalls   int
-		wantSaveCalls  int
+		name          string
+		booking       *model.Booking
+		getErr        error
+		saveErr       error
+		emptyMessage  bool
+		wantErr       error
+		wantGetCalls  int
+		wantSaveCalls int
 	}{
 		{
 			name:          "бронь не найдена",
@@ -389,20 +365,14 @@ func TestConfirmBookingPayment_Execute_Validation(t *testing.T) {
 			wantSaveCalls: 0,
 		},
 		{
-			name:           "событие уже обработано",
-			booking:        makeConfirmTestBooking(model.NewUserID(), now),
-			inboxProcessed: true,
-			wantErr:        ports.ErrAlreadyProcessed,
-			wantGetCalls:   0,
-			wantSaveCalls:  0,
-		},
-		{
-			name:          "ошибка чтения inbox",
-			booking:       makeConfirmTestBooking(model.NewUserID(), now),
-			inboxErr:      errors.New("db error"),
-			wantErr:       errors.New("db error"),
-			wantGetCalls:  0,
-			wantSaveCalls: 0,
+			name: "событие уже обработано",
+			booking: func() *model.Booking {
+				return makeConfirmTestBooking(model.NewUserID(), now)
+			}(),
+			saveErr:       ports.ErrAlreadyProcessed,
+			wantErr:       ports.ErrAlreadyProcessed,
+			wantGetCalls:  1,
+			wantSaveCalls: 1,
 		},
 		{
 			name:          "не передан message_id",
@@ -469,11 +439,7 @@ func TestConfirmBookingPayment_Execute_Validation(t *testing.T) {
 				getErr:  tc.getErr,
 				saveErr: tc.saveErr,
 			}
-			inbox := &confirmFakeInboxRepo{
-				processed: tc.inboxProcessed,
-				err:       tc.inboxErr,
-			}
-			uc := NewConfirmPaymentUseCase(repo, inbox)
+			uc := NewConfirmPaymentUseCase(repo)
 
 			bookingID := model.NewBookingID()
 			if tc.booking != nil {
@@ -482,7 +448,7 @@ func TestConfirmBookingPayment_Execute_Validation(t *testing.T) {
 
 			msgID := uuid.New()
 			if tc.emptyMessage {
-				msgID = uuid.Nil
+				msgID = uuid.Nil()
 			}
 
 			gotBooking, gotTickets, err := uc.Execute(context.Background(), ConfirmPaymentInput{

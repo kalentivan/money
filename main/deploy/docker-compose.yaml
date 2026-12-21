@@ -1,0 +1,61 @@
+services:
+  main-postgres:
+    image: postgres:16-alpine
+    container_name: ticketing-main-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${MAIN_POSTGRES_DB}
+      POSTGRES_USER: ${MAIN_POSTGRES_USER}
+      POSTGRES_PASSWORD: ${MAIN_POSTGRES_PASSWORD}
+    ports:
+      - "${MAIN_POSTGRES_PORT}:5432"
+    volumes:
+      - ${PROJECT_ROOT}/out/pgdata:/var/lib/postgresql
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U $${MAIN_POSTGRES_USER} -d $${MAIN_POSTGRES_DB}" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  main-postgres-migrate:
+    image: migrate/migrate:v4.20.1
+    volumes:
+      - ${PROJECT_ROOT}/infra/postgres/migrations:/migrations
+
+  main-rabbitmq:
+    image: rabbitmq:4-management-alpine
+    container_name: ticketing-main-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${MAIN_RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${MAIN_RABBITMQ_PASSWORD}
+    ports:
+      - "${MAIN_RABBITMQ_AMQP_PORT}:5672"       # AMQP
+      - "${MAIN_RABBITMQ_MANAGEMENT_PORT}:15672" # web UI
+    volumes:
+      - main_rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+  
+  swagger:
+    build:
+      context: ${PROJECT_ROOT}
+      dockerfile_inline: |
+        FROM golang:1.27.1-alpine
+        RUN apk add --no-cache git
+        RUN go install github.com/swaggo/swag/cmd/swag@v1.16.6
+        WORKDIR /code
+        ENTRYPOINT ["swag"]
+    volumes:
+      - ${PROJECT_ROOT}:/code
+
+
+volumes:
+  main_postgres_data:
+  main_rabbitmq_data:
+

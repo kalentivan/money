@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
+	"uuid"
 
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
@@ -21,8 +21,7 @@ func TestConfirmBookingRefund_Execute_SuccessPaidRefund(t *testing.T) {
 	tickets := makeValidTickets(booking)
 
 	bookingRepo := &refundFakeBookingRepo{booking: booking, tickets: tickets}
-	inbox := &confirmFakeInboxRepo{}
-	uc := NewConfirmRefundUseCase(bookingRepo, inbox)
+	uc := NewConfirmRefundUseCase(bookingRepo)
 
 	msgID := uuid.New()
 	refundID := "refund-1"
@@ -94,7 +93,7 @@ func TestConfirmBookingRefund_Execute_SuccessExpiredHold(t *testing.T) {
 
 	bookingRepo := &refundFakeBookingRepo{booking: booking}
 	// При истёкшем холде билеты не создавались.
-	uc := NewConfirmRefundUseCase(bookingRepo, &confirmFakeInboxRepo{})
+	uc := NewConfirmRefundUseCase(bookingRepo)
 
 	got, err := uc.Execute(context.Background(), ConfirmRefundInput{
 		BookingID: booking.ID,
@@ -129,8 +128,6 @@ func TestConfirmBookingRefund_Execute_Validation(t *testing.T) {
 		bookingErr       error
 		ticketsErr       error
 		confirmErr       error
-		inboxProcessed   bool
-		inboxErr         error
 		emptyMessage     bool
 		wantErr          error
 		wantGetCalls     int
@@ -206,18 +203,10 @@ func TestConfirmBookingRefund_Execute_Validation(t *testing.T) {
 		{
 			name:             "событие уже обработано",
 			booking:          paidBooking(),
-			inboxProcessed:   true,
+			confirmErr:       ports.ErrAlreadyProcessed,
 			wantErr:          ports.ErrAlreadyProcessed,
-			wantGetCalls:     0,
-			wantConfirmCalls: 0,
-		},
-		{
-			name:             "ошибка чтения inbox",
-			booking:          paidBooking(),
-			inboxErr:         errors.New("db error"),
-			wantErr:          errors.New("db error"),
-			wantGetCalls:     0,
-			wantConfirmCalls: 0,
+			wantGetCalls:     1,
+			wantConfirmCalls: 1,
 		},
 		{
 			name:             "не передан message_id",
@@ -257,8 +246,7 @@ func TestConfirmBookingRefund_Execute_Validation(t *testing.T) {
 				ticketsErr: tc.ticketsErr,
 				confirmErr: tc.confirmErr,
 			}
-			inbox := &confirmFakeInboxRepo{processed: tc.inboxProcessed, err: tc.inboxErr}
-			uc := NewConfirmRefundUseCase(bookingRepo, inbox)
+			uc := NewConfirmRefundUseCase(bookingRepo)
 
 			amount := model.Money(0)
 			if booking != nil {
@@ -270,7 +258,7 @@ func TestConfirmBookingRefund_Execute_Validation(t *testing.T) {
 
 			msgID := uuid.New()
 			if tc.emptyMessage {
-				msgID = uuid.Nil
+				msgID = uuid.Nil()
 			}
 
 			bookingID := model.NewBookingID()

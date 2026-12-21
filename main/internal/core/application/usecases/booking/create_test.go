@@ -108,8 +108,10 @@ func (f *fakeEventRepo) GetByID(context.Context, model.EventID) (*model.Event, e
 	return f.event, f.err
 }
 
-func (f *fakeEventRepo) GetActiveAfter(context.Context, time.Time) ([]*model.Event, error) {
-	return nil, errors.New("not implemented")
+func (f *fakeEventRepo) GetActiveAfter(
+	context.Context, time.Time, int, int,
+) ([]*model.Event, int, error) {
+	return nil, 0, errors.New("not implemented")
 }
 
 func (f *fakeEventRepo) GetByOwner(context.Context, model.UserID) ([]*model.Event, error) {

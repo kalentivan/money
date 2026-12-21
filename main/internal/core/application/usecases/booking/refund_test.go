@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
+	"uuid"
 
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/domain/model"
 	"gitlab.nordclan/multistack-go/graduation-work-4/internal/core/ports"
@@ -126,8 +126,10 @@ func (f *refundFakeEventRepo) GetByID(context.Context, model.EventID) (*model.Ev
 	return f.event, f.err
 }
 
-func (f *refundFakeEventRepo) GetActiveAfter(context.Context, time.Time) ([]*model.Event, error) {
-	return nil, errors.New("not implemented")
+func (f *refundFakeEventRepo) GetActiveAfter(
+	context.Context, time.Time, int, int,
+) ([]*model.Event, int, error) {
+	return nil, 0, errors.New("not implemented")
 }
 
 func (f *refundFakeEventRepo) GetByOwner(context.Context, model.UserID) ([]*model.Event, error) {

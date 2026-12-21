@@ -1,9 +1,8 @@
 package ports
 
 import (
-	"context"
 	"errors"
-	"github.com/google/uuid"
+	"uuid"
 )
 
 // Имена consumer'ов для таблицы inbox.
@@ -14,6 +13,10 @@ const (
 )
 
 // InboxMessage — идентичность входящего события для дедупликации.
+//
+// Inbox — служебная таблица, а не доменный агрегат: запись фиксируется
+// внутри той же транзакции, что и изменение данных (см.
+// BookingRepository.SavePaymentResultWithOutbox и ConfirmRefundWithOutbox).
 type InboxMessage struct {
 	Consumer  string
 	MessageID uuid.UUID
@@ -26,7 +29,7 @@ func NewInboxMessage(consumer string, messageID uuid.UUID) InboxMessage {
 
 // IsValid сообщает, что событие можно проверять и фиксировать в inbox.
 func (m InboxMessage) IsValid() bool {
-	return m.Consumer != "" && m.MessageID != uuid.Nil
+	return m.Consumer != "" && m.MessageID != uuid.Nil()
 }
 
 var (
@@ -37,14 +40,3 @@ var (
 	// Без них дедупликация невозможна, поэтому сообщение уходит в DLQ.
 	ErrInvalidInboxMessage = errors.New("не передан идентификатор входящего сообщения")
 )
-
-// InboxRepository — предпроверка перед обработкой входящего события.
-//
-// Предпроверка лишь избавляет от лишней работы: две реплики сервиса могут
-// увидеть пустую таблицу одновременно. Поэтому финальная проверка выполняется
-// вставкой в inbox внутри той же транзакции, что и изменение данных
-// (см. SavePaymentResultWithOutbox и ConfirmRefundWithOutbox).
-type InboxRepository interface {
-	// IsProcessed сообщает, фиксировалось ли сообщение для указанного consumer'а.
-	IsProcessed(ctx context.Context, msg InboxMessage) (bool, error)
-}

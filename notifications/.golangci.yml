@@ -1,0 +1,15 @@
+version: "2"
+
+linters:
+  settings:
+    staticcheck:
+      # Дефолтный набор golangci-lint без ST1000/ST1016/ST1020-ST1022,
+      # но с включённым ST1003: имя пакета — нижний регистр, без подчёркиваний
+      # и camelCase (ST1003 "Poorly chosen identifier").
+      checks:
+        - all
+        - -ST1000
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
