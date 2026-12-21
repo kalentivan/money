@@ -5,10 +5,11 @@ import type { Booking } from '../types';
 interface BookingDrawerProps {
   eventId: string;
   seatIds: string[];
+  estimatedTotal: number;
   onClose: () => void;
 }
 
-export default function BookingDrawer({ eventId, seatIds, onClose }: BookingDrawerProps) {
+export default function BookingDrawer({ eventId, seatIds, estimatedTotal, onClose }: BookingDrawerProps) {
   const { createBooking, applyPromo, payBooking, loading, error } = useBookingStore();
   const [step, setStep] = useState<'confirm' | 'promo' | 'paid'>('confirm');
   const [booking, setBooking] = useState<Booking | null>(null);
@@ -80,11 +81,7 @@ export default function BookingDrawer({ eventId, seatIds, onClose }: BookingDraw
             <div className="bg-gray-50 rounded-lg p-4">
               <div className="text-sm text-gray-500">Итого к оплате:</div>
               <div className="text-2xl font-bold text-gray-900">
-                {(() => {
-                  // Calculate from mock data
-                  return '...';
-                })()}
-                {seatIds.length} × 2 500 ₽ = 5 000 ₽
+                {estimatedTotal.toLocaleString('ru-RU')} ₽
               </div>
             </div>
             <div className="text-xs text-gray-500">
